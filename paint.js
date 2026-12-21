@@ -1,7 +1,7 @@
 import { PIGMENTS } from './data/pigment-ks.js';
 import { PAINTS, paintColor } from './engine.js';
 import * as THREE from './vendor/three/three.module.js';
-import { FluidCore, gridSize, depthScale } from './vendor/fluid-core.js';
+import { FluidCore, gridSize, depthScale, filmWidth, filmHeight, filmStamps } from './vendor/fluid-core.js';
 import { paintDomain } from './palette.js';
 
 // The two WebGL contexts share one upload. Texel fetches address the packed
@@ -76,6 +76,16 @@ export function createPaint() {
   surface.generateMipmaps = false;
   surface.minFilter = THREE.LinearFilter;
   surface.premultiplyAlpha = true;
+  // A separate, blade-local film. It never feeds the palette solver or
+  // recipe masses: the paint stuck to the knife is visual only.
+  const filmBytes = new Uint8Array(4*filmWidth*filmHeight);
+  const knifeFilm = new THREE.DataTexture(filmBytes,filmWidth,filmHeight);
+  knifeFilm.magFilter = knifeFilm.minFilter = THREE.LinearFilter;
+  knifeFilm.needsUpdate = true;
+  const pickupBytes = new Uint8Array(filmStamps*filmBytes.length);
+  const pickupPath = new Float32Array(8*filmStamps);
+  const filmSpacing = 2.2;
+  let pickups = 0, pickupTravel = filmSpacing, hasKnifeFilm = false;
   const bounds = new THREE.Vector4(0,0,1,1);
   const boardSize = {value:new THREE.Vector2(100,100)};
   const uniforms = {boardSize, surface:{value:surface}, bounds:{value:bounds}, heightScale:{value:1}};
@@ -141,25 +151,92 @@ export function createPaint() {
 
   const events = {received:0,applied:0};
   let contactCells, contactVersion;
-  function touchesPaint(x,y) {
-    if(!canStir() || !fluid.domain.inside(x,y)) return false;
+  function touchesPaint(x,y,blade,dx=0,dy=0) {
+    if(!canStir()) return false;
     // While a stroke is dry, share one solver readback across all its samples.
     refresh();
     if(contactVersion!==surface.version) {
       contactCells=fluid.snapshot();
       contactVersion=surface.version;
     }
-    const i=Math.min(gridSize-1,Math.floor(x*gridSize));
-    const j=Math.min(gridSize-1,Math.floor(y*gridSize));
-    return contactCells[4*(j*gridSize+i)+3]>.008;
+    const {w,h}=fluid.domain;
+    const sx=w/gridSize, sy=h/gridSize, margin=.65;
+    const end=fluid.domain.clampBlade(x,y), start=dx||dy ? fluid.domain.clampBlade(x-dx,y-dy) : end;
+    const px=end.x*w, py=end.y*h, travelX=(end.x-start.x)*w, travelY=(end.y-start.y)*h;
+    const length=Math.hypot(travelX,travelY);
+    const sideX=length ? -travelY/length : 0, sideY=length ? travelX/length : 0;
+    let left=0,right=0,bottom=0,top=0,lo=0,hi=0;
+    for(let k=0;k<blade.length;k+=2) {
+      left=Math.min(left,blade[k]); right=Math.max(right,blade[k]);
+      bottom=Math.min(bottom,blade[k+1]); top=Math.max(top,blade[k+1]);
+      const across=blade[k]*sideX+blade[k+1]*sideY;
+      lo=Math.min(lo,across); hi=Math.max(hi,across);
+    }
+    left-=Math.max(0,travelX); right-=Math.min(0,travelX);
+    bottom-=Math.max(0,travelY); top-=Math.min(0,travelY);
+    // Same swept hull as the shader: expand edge planes by the travel
+    // support and cap the two perpendicular edges it adds.
+    for(let j=Math.max(0,Math.floor((py+bottom-margin)/sy));j<=Math.min(gridSize-1,Math.floor((py+top+margin)/sy));j++) {
+      for(let i=Math.max(0,Math.floor((px+left-margin)/sx));i<=Math.min(gridSize-1,Math.floor((px+right+margin)/sx));i++) {
+        if(contactCells[4*(j*gridSize+i)+3]<=.008) continue;
+        const u=(i+.5)*sx-px, v=(j+.5)*sy-py;
+        const across=u*sideX+v*sideY;
+        if(across<lo-margin || across>hi+margin) continue;
+        let inside=true;
+        for(let k=0;k<blade.length;k+=2) {
+          const l=(k+2)%blade.length, nx=blade[l+1]-blade[k+1], ny=blade[k]-blade[l];
+          const swept=Math.max(0,-(travelX*nx+travelY*ny));
+          if(nx*(u-blade[k])+ny*(v-blade[k+1])>swept+margin*Math.hypot(nx,ny)) {
+            inside=false;
+            break;
+          }
+        }
+        if(inside) return true;
+      }
+    }
+    return false;
   }
 
-  function stir(x,y,dx,dy) {
+  function trackPickup(x,y,dx,dy,projection) {
+    if(!projection) return;
+    pickupTravel+=Math.hypot(dx*fluid.domain.w,dy*fluid.domain.h);
+    if(pickupTravel<filmSpacing) return;
+    pickupTravel%=filmSpacing;
+    // Preserve the first contacts on fast swipes, plus the latest pose.
+    const i=Math.min(filmStamps-1,pickups)*8;
+    pickupPath[i]=x;
+    pickupPath[i+1]=y;
+    pickups=Math.min(filmStamps,pickups+1);
+    pickupPath.set(projection,i+2);
+  }
+
+  function collectPickup() {
+    if(!pickups) return;
+    // One small readback per active frame, not one per pointer sample.
+    fluid.sampleKnife(pickupPath,pickups,final,settle,pickupBytes);
+    let touched=false;
+    for(let i=0;i<pickups*filmBytes.length;i+=4) {
+      const alpha=pickupBytes[i+3]/255*.48;
+      if(alpha<.02) continue;
+      const j=i%filmBytes.length;
+      for(let c=0;c<3;c++) filmBytes[j+c]=Math.round(filmBytes[j+c]*(1-alpha)+pickupBytes[i+c]*alpha);
+      filmBytes[j+3]=Math.round(filmBytes[j+3]*(1-alpha)+255*alpha);
+      touched=true;
+    }
+    pickups=0;
+    if(touched) {
+      hasKnifeFilm=true;
+      knifeFilm.needsUpdate=true;
+    }
+  }
+
+  function stir(x,y,dx,dy,blade,projection) {
     if(!dx && !dy) return false;
     events.received++;
     if(!canStir()) return false;
     bounds.set(0,0,1,1);
-    fluid.stir(x,y,dx,dy);
+    fluid.stir(x,y,dx,dy,undefined,blade);
+    trackPickup(x,y,dx,dy,projection);
     events.applied++;
     dirty = true;
     return true;
@@ -177,6 +254,12 @@ export function createPaint() {
   }
 
   function reset(state) {
+    pickups=0;
+    pickupTravel=filmSpacing;
+    if(state?.film) filmBytes.set(state.film);
+    else filmBytes.fill(0);
+    hasKnifeFilm=filmBytes.some(Boolean);
+    knifeFilm.needsUpdate=true;
     if(state) {
       fluid.restore(state.fields,state.width!==fluid.domain.w || state.height!==fluid.domain.h);
       bounds.copy(state.bounds);
@@ -267,14 +350,15 @@ export function createPaint() {
 
   // Clip each frame to the contact part of each pass. A long frame
   // crossing a lift must never drag a diagonal between the endpoints.
-  function fold(start,end,duration) {
+  function fold(start,end,duration,blade,projection) {
     passes.forEach((_,i)=>{
       const [x0,y0,x1,y1]=pass(i);
       const a=THREE.MathUtils.smoothstep(start*passes.length-i,0,contactTime);
       const b=THREE.MathUtils.smoothstep(end*passes.length-i,0,contactTime);
       if(b<=a) return;
       const dx=x1-x0, dy=y1-y0;
-      fluid.stir(x0+b*dx,y0+b*dy,(b-a)*dx,(b-a)*dy,(end-start)*duration);
+      fluid.stir(x0+b*dx,y0+b*dy,(b-a)*dx,(b-a)*dy,(end-start)*duration,blade);
+      trackPickup(x0+b*dx,y0+b*dy,(b-a)*dx,(b-a)*dy,projection);
     });
   }
 
@@ -293,7 +377,7 @@ export function createPaint() {
     ));
   }
 
-  function update(dt) {
+  function update(dt,blade,projection) {
     if(!mesh.visible) return;
     let tip;
     if(remaining>0) {
@@ -307,12 +391,13 @@ export function createPaint() {
       // blend is the pigment only and leaves the spatula where the player
       // left it.
       if(onFinish) {
-        fold(start,t,duration);
+        fold(start,t,duration,blade,projection);
         if(remaining>0) tip=bladeTip(t);
       }
       settle=Math.max(settle,THREE.MathUtils.smoothstep(t,0,1));
     }
     refresh();
+    collectPickup();
     if(onFinish && !remaining) {
       const done=onFinish;
       onFinish=null;
@@ -345,14 +430,20 @@ export function createPaint() {
       (strip[4*i]+strip[4*i+1]/255)*uniforms.heightScale.value);
   }
 
-  return {mesh,add,canStir,touchesPaint,stir,events,mix,homogenize,reset,resize,update,samplePaintPixels,halve,
+  return {mesh,knifeFilm,add,canStir,touchesPaint,stir,events,mix,homogenize,reset,resize,update,samplePaintPixels,halve,
+    get hasKnifeFilm(){return hasKnifeFilm;},
+    get revealing(){return onFinish!==null;},
     offset,
     inside:(x,y)=>fluid.domain.inside(x,y),
     clampBlade:(x,y)=>fluid.domain.clampBlade(x,y),
     clampPoint:(x,y)=>fluid.domain.clampPoint(x,y),
     relief, material:()=>mesh.visible ? fluid.snapshot() : null,
-    snapshot:()=>mesh.visible ? {fields:fluid.save(),bounds:bounds.clone(),width:fluid.domain.w,height:fluid.domain.h,
-      color:final.toArray(),remaining,settle,span} : null,
+    snapshot:()=>{
+      if(!mesh.visible) return null;
+      collectPickup();
+      return {fields:fluid.save(),bounds:bounds.clone(),width:fluid.domain.w,height:fluid.domain.h,
+        color:final.toArray(),remaining,settle,span,film:filmBytes.slice()};
+    },
     get surfaceVersion(){ return mesh.visible ? surface.version : -1; },
     get settling(){ return remaining>0; },
     get settled(){ return settle>=1; }};

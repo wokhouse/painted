@@ -231,6 +231,32 @@ const deposit = layered + `
 
 const blade = common + `
     uniform vec2 point, delta;
+    uniform bool useSole;
+    uniform vec2 sole[5];
+
+    vec4 sweepSole (vec2 p, vec2 path, vec2 axis, vec2 side) {
+        // Sweep the blade polygon from -path to the current tip. The only
+        // new hull normals are the two perpendicular to the travel.
+        float d = -1e4, lo = 0.0, hi = 0.0;
+        for (int i = 0; i < 5; i++) {
+            vec2 a = sole[i];
+            vec2 e = sole[(i + 1) % 5] - a;
+            vec2 n = normalize(vec2(e.y, -e.x));
+            d = max(d, dot(p-a, n) - max(0.0, -dot(path,n)));
+            float across = dot(a, side);
+            lo = min(lo, across);
+            hi = max(hi, across);
+        }
+        float across = dot(p, side);
+        d = max(d, max(across-hi, lo-across));
+        float contact = 1.0 - smoothstep(-0.65, 0.65, d);
+        float load = min(4.0, 39.0*length(path)/boardSize.x)*contact;
+        // Spread toward the sides of the blade rather than drawing the
+        // raked center-line grooves of the point-force diagnostic.
+        float lane = clamp((2.0*across-hi-lo)/max(hi-lo,1.0), -1.0, 1.0);
+        vec2 force = axis + side * (0.55*lane*abs(lane));
+        return vec4(load*force, 0.44*load, 0.0);
+    }
 
     void main () {
         if (fieldDistance(vUv) > 0.0) { color = vec4(0.0); return; }
@@ -239,7 +265,9 @@ const blade = common + `
         if (travel == 0.0) { color = vec4(0.0); return; }
         vec2 axis = normalize(path);
         vec2 side = vec2(-axis.y, axis.x);
-        vec2 p = (vUv - point)*boardSize/toolSize();
+        vec2 p = (vUv - point)*boardSize;
+        if (useSole) { color = sweepSole(p,path,axis,side); return; }
+        p /= toolSize();
         float along = dot(p, axis);
         float bevel = abs(along - clamp(along, -travel, 0.0));
         float across = dot(p, side);
@@ -443,9 +471,36 @@ const relief = common + profile + `
     }
 `;
 
-const surface = common + profile + spectra + `
+const paintColor = `
     uniform vec3 finalColor;
     uniform float settle;
+    vec3 paintAlbedo (vec2 uv, vec4 m) {
+        vec3 bulk = albedo(m, texture(longBands, uv), texture(scatterBands, uv));
+        vec4 top = texture(skin, uv);
+        // Fresh extrusion covers the previous lobe. A worked film has
+        // at most 0.25 depth and exchanges rapidly with the bulk.
+        float weight = 0.38*smoothstep(0.0,0.18,top.a) + 0.57*smoothstep(0.25,0.45,top.a);
+        vec3 base = mix(bulk, top.rgb / max(top.a, 1e-6), weight);
+        return mix(base, finalColor, settle);
+    }
+`;
+
+export const filmWidth = 24, filmHeight = 14, filmStamps = 8;
+const pickup = common + spectra + paintColor + `
+    // Four pairs per stamp: origin, local corner offset, and projected axes.
+    uniform vec2 stamps[${4*filmStamps}];
+    void main () {
+        float row = gl_FragCoord.y / ${filmHeight}.0;
+        int i = 4*int(row);
+        vec2 uv = stamps[i] + stamps[i+1] + stamps[i+2] * (gl_FragCoord.x/${filmWidth}.0) + stamps[i+3] * fract(row);
+        if (fieldDistance(uv) > 0.0) { color = vec4(0.0); return; }
+        vec4 m = texture(material, uv);
+        float coverage = smoothstep(0.025,0.42,m.a);
+        color = vec4(paintAlbedo(uv,m),coverage);
+    }
+`;
+
+const surface = common + profile + spectra + paintColor + `
 
     vec2 hash22 (vec2 p) {
         vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -469,13 +524,7 @@ const surface = common + profile + spectra + `
         float crest  = clamp(-lap * 6.0, 0.0, 1.0);
         float cavity = clamp( lap * 2.5, 0.0, 1.0);
 
-        vec3 bulk = albedo(m, texture(longBands, vUv), texture(scatterBands, vUv));
-        vec4 top = texture(skin, vUv);
-        // Fresh extrusion covers the previous lobe. A worked film has
-        // at most 0.25 depth and exchanges rapidly with the bulk.
-        float weight = 0.38*smoothstep(0.0,0.18,top.a) + 0.57*smoothstep(0.25,0.45,top.a);
-        vec3 base = mix(bulk, top.rgb / max(top.a, 1e-6), weight);
-        base = mix(base, finalColor, settle);
+        vec3 base = paintAlbedo(vUv,m);
         // The broad drag bands are in h. Only a little tooth breaks glints.
         float wet = smoothstep(0.06, 0.30, h);
         vec2 detail = 0.009 * wet * hash22(gl_FragCoord.xy);
@@ -528,6 +577,7 @@ export class FluidCore {
     #gl;
     #material;
     #motion;
+    #filmTarget;
     #programs = {};
 
     constructor (canvas) {
@@ -542,7 +592,7 @@ export class FluidCore {
         this.#motion = createField(gl, size, false);
         createQuad(gl);
         const vertex = compileShader(gl, gl.VERTEX_SHADER, baseVertexShader);
-        const shaders = { mask, deposit, blade, predict, yieldStress, limitLoad, transport, diffuse, relief, surface };
+        const shaders = { mask, deposit, blade, predict, yieldStress, limitLoad, transport, diffuse, relief, surface, pickup };
         for (const [name, source] of Object.entries(shaders)) {
             const program = this.#programs[name] = new Program(gl, vertex, source);
             program.bind();
@@ -695,13 +745,15 @@ export class FluidCore {
         this.#advance(field);
     }
 
-    stir (x, y, dx, dy, seconds = 1/60) {
+    stir (x, y, dx, dy, seconds = 1/60, sole) {
         const start = this.domain.clampBlade(x-dx, y-dy);
         const end = this.domain.clampBlade(x, y);
         if ((start.x === end.x && start.y === end.y) || seconds <= 0) return;
         const u = this.#bind(this.#programs.blade);
         this.#gl.uniform2f(u.point, end.x, end.y);
         this.#gl.uniform2f(u.delta, end.x-start.x, end.y-start.y);
+        this.#gl.uniform1i(u.useSole, sole ? 1 : 0);
+        if (sole) this.#gl.uniform2fv(u['sole[0]'],sole);
         this.#advance(this.#motion);
 
         const steps = Math.ceil(seconds * 100);
@@ -715,6 +767,25 @@ export class FluidCore {
             this.#pass(transport, this.#material, dt);
             for (let j = 0; j < 3; j++) this.#pass(diffuse, this.#material, dt / 3);
         }
+    }
+
+    sampleKnife (stamps, count, final, settle, output) {
+        const gl = this.#gl, height = count*filmHeight;
+        if (!this.#filmTarget) {
+            const texture = gl.createTexture(), fbo = gl.createFramebuffer();
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, filmWidth, filmHeight*filmStamps);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+            this.#filmTarget = {fbo,width:filmWidth,height};
+        }
+        const u = this.#bind(this.#programs.pickup);
+        gl.uniform2fv(u['stamps[0]'],stamps);
+        gl.uniform3f(u.finalColor,final.r,final.g,final.b);
+        gl.uniform1f(u.settle,settle);
+        this.#filmTarget.height = height;
+        blit(gl,this.#filmTarget);
+        gl.readPixels(0,0,filmWidth,height,gl.RGBA,gl.UNSIGNED_BYTE,output);
     }
 
     #renderRelief () {

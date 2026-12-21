@@ -362,16 +362,16 @@ def knife_contact(page, shots, touch):
         def drag(event, at=None):
             points = [] if at is None else [{'x':x(at), 'y':y}]
             cdp.send('Input.dispatchTouchEvent', {'type':event, 'touchPoints':points})
-        drag('touchStart', .22)
-        drag('touchMove', .32)
+        drag('touchStart', .17)
+        drag('touchMove', .23)
         assert page.evaluate(sampler) == before, 'dry touch moved the paint'
         drag('touchMove', .57)
         drag('touchEnd')
         cdp.detach()
     else:
-        page.mouse.move(x(.22), y)
+        page.mouse.move(x(.17), y)
         page.mouse.down()
-        page.mouse.move(x(.32), y, steps=4)
+        page.mouse.move(x(.23), y, steps=4)
         assert page.evaluate(sampler) == before, 'dry drag moved the paint'
         page.mouse.move(x(.57), y, steps=10)
         if shots:
@@ -384,8 +384,160 @@ def knife_contact(page, shots, touch):
     print(f"{'touch' if touch else 'mouse'}: dry start is inert; the same drag stirs once it reaches paint")
 
 
+def blade_footprint(page, shots, touch):
+    page.emulate_media(reduced_motion='reduce')
+    try:
+        # Try the shoulder and the grip in isolation so paint pushed by
+        # the blade can't spill into the measurement for the grip.
+        # The pointer crosses only bare glass, well away from both daubs.
+        fixture = '''underGrip => {
+          const {deposit,tilt} = WETPAINT.debug;
+          document.querySelector('#newColor').click();
+          const r=document.querySelector('#area').getBoundingClientRect();
+          const w=100,h=100/Math.min(1.55,Math.max(.86,r.width/r.height));
+          if(underGrip) deposit({hex:'#FFB522',x:.81,y:.5+26/h,angle:-Math.PI/4,curl:0});
+          else deposit({hex:'#7143BD',x:.63,y:.626,angle:0,curl:0});
+          const unit=Math.min(r.width/(w+12),r.height/(h+14));
+          const {x,y,z}=tilt();
+          const point=u=>{
+            const a=(u-.5)*w;
+            return {x:Math.round(r.x+r.width/2+unit*(a*Math.cos(z)*Math.cos(y)+3.3*Math.sin(y))),
+                    y:Math.round(r.y+r.height/2-unit*(a*(Math.sin(z)*Math.cos(x)+Math.cos(z)*Math.sin(y)*Math.sin(x))-3.3*Math.cos(y)*Math.sin(x)))};
+          };
+          return [point(.47),point(.515)];
+        }'''
+        sample = '''() => {
+          const {material,events}=WETPAINT.debug;
+          return [events.applied,Array.from(material()).filter((_,i)=>i%4===3)];
+        }'''
+        for under_grip in (False, True):
+            a, b = page.evaluate(fixture, under_grip)
+            start, before = page.evaluate(sample)
+            assert sum(before) > 1, 'the test must deposit paint'
+            if touch:
+                cdp = page.context.new_cdp_session(page)
+                try:
+                    for event, points in [('touchStart',[a]),('touchMove',[b]),('touchEnd',[])]:
+                        cdp.send('Input.dispatchTouchEvent', {'type':event, 'touchPoints':points})
+                finally:
+                    cdp.detach()
+            else:
+                page.mouse.move(a['x'],a['y'])
+                page.mouse.down()
+                page.mouse.move(b['x'],b['y'],steps=4)
+                if shots:
+                    screenshot(page, shots, 'grip-clearance' if under_grip else 'blade-footprint')
+                page.mouse.up()
+            applied, after = page.evaluate(sample)
+            delta = sum(abs(v-after[i]) for i,v in enumerate(before))
+            film = page.evaluate('Array.from(WETPAINT.debug.snapshot().film).some(Boolean)')
+            if under_grip:
+                assert applied == start and after == before, f'lifted handle moved paint: {delta:.4f}'
+                assert not film, 'the grip picked up paint without blade contact'
+            else:
+                assert applied > start and delta > .15, f'blade shoulder missed paint beside dry tip: {delta:.4f}'
+                assert abs(sum(before)-sum(after)) < .001*sum(before), 'the blade changed paint volume'
+                assert film, 'the blade did not pick up paint on contact'
+        print(f"{'touch' if touch else 'mouse'}: blade shoulder moved paint beside a dry tip; grip did not; volume conserved")
+    finally:
+        page.emulate_media(reduced_motion='no-preference')
+        page.click('#newColor')
+
+
+def blade_sweep_and_pickup_batch(page):
+    checks = page.evaluate('''async () => {
+      const {createPaint}=await import('./paint.js');
+      const paint=createPaint();
+      const tip=new Float32Array([-1,-1,1,-1,1,0,1,1,-1,1]);
+      function reset(){
+        paint.reset();
+        paint.add({id:'cadred',hex:'#EF1818',x:.5,y:.5,angle:0,curl:0});
+      }
+      reset();
+      const isolated = !paint.touchesPaint(.2,.5,tip) && !paint.touchesPaint(.8,.5,tip);
+      const swept = paint.touchesPaint(.8,.5,tip,.6,0);
+      const miss = !paint.touchesPaint(.8,.78,tip,.6,0);
+      function apply(y) {
+        reset();
+        const before=paint.material();
+        paint.stir(.8,y,.6,0,tip);
+        return paint.material().reduce((change,v,i)=> i%4===3 ? change+Math.abs(v-before[i]) : change,0);
+      }
+      const crossingMoved=apply(.5)>.15, missUnchanged=apply(.78)<1e-4;
+      function sample(flush,second=true) {
+        reset();
+        paint.add({id:'processcyan',hex:'#16A5CF',x:.73,y:.56,angle:0,curl:0});
+        // Stir away from both daubs; each projection sees a different one.
+        paint.stir(.18,.5,.025,0,tip,[.30,0,.04,0,0,.04]);
+        if(flush) paint.snapshot();
+        if(second) paint.stir(.21,.5,.03,0,tip,[.50,.04,.04,0,0,.04]);
+        return paint.snapshot().film;
+      }
+      const first=sample(true,false), separate=sample(true), batch=sample(false);
+      return {isolated,swept,miss,crossingMoved,missUnchanged,painted:first.some(Boolean),
+              secondPickedUp:separate.some((v,i)=>v!==first[i]),same:batch.every((v,i)=>v===separate[i])};
+    }''')
+    assert checks and all(checks.values()), checks
+
+
+def knife_picks_up_paint(page, shots):
+    page.emulate_media(reduced_motion='reduce')
+    box = page.locator('#area').bounding_box()
+    x = lambda f: round(box['x']+f*box['width'])
+    y = lambda f: round(box['y']+f*box['height'])
+    dry = (x(.22),y(.79))
+    window = (dry[0]-6,dry[1]-125,dry[0]+122,dry[1]+6)
+    frames = '''async () => { for(let i=0;i<4;i++) await new Promise(requestAnimationFrame); }'''
+
+    def capture(position, name=None):
+        page.mouse.move(*position)
+        page.evaluate(frames)
+        if position == dry:
+            assert page.locator('#palette').evaluate("el=>el.style.cursor === 'none'"), 'dry control did not display the knife'
+        png = page.screenshot()
+        if shots and name:
+            (shots/f'knife-film-{name}.png').write_bytes(png)
+        return Image.open(io.BytesIO(png)).convert('RGB').crop(window)
+
+    def opposite_colors(a,b,warm):
+        return sum((p[0]-p[2]-q[0]+q[2])*warm>23 for p,q in
+                   zip(a.get_flattened_data(),b.get_flattened_data(),strict=True))
+
+    try:
+        for pigment,warm in [('cadred',1),('processcyan',-1)]:
+            page.click('#newColor')
+            page.evaluate('id=>WETPAINT.squeeze(id)',pigment)
+            backdrop = capture((1,1))
+            clean = capture(dry,f'{pigment}-clean')
+            page.mouse.move(x(.22),y(.51))
+            page.mouse.down()
+            page.mouse.move(x(.65),y(.51),steps=16)
+            page.mouse.up()
+            assert ImageChops.difference(backdrop,capture((1,1))).getbbox() is None, 'paint moved into the knife-only crop'
+            loaded = capture(dry,f'{pigment}-loaded')
+            count = opposite_colors(loaded,clean,warm)
+            assert count > 70, f'{pigment} did not leave its color on the knife: {count} pixels'
+            page.click('#clear')
+            wiped = capture(dry,f'{pigment}-wiped')
+            assert opposite_colors(wiped,clean,warm) < 8, 'Clear did not remove the pigment tint'
+            page.click('#undo')
+            restored = capture(dry,f'{pigment}-undo')
+            assert ImageChops.difference(loaded,restored).getbbox() is None, 'undo did not restore the knife film'
+            page.click('#clear')
+            assert page.evaluate('''() => {
+              const {deposit,snapshot}=WETPAINT.debug;
+              // Snapshot needs paint on the board; deposit adds no blade film.
+              deposit({hex:'#FFFFFF',x:.5,y:.5,angle:0,curl:0});
+              return snapshot().film.every(v=>v===0);
+            }'''), 'Clear left paint on the knife'
+            print(f'{pigment}: {count} visibly tinted knife pixels; release, clear and undo passed')
+    finally:
+        page.emulate_media(reduced_motion='no-preference')
+        page.click('#newColor')
+
+
 def knife_direction(page, shots):
-    page.evaluate("WETPAINT.squeeze('cadyellow')")
+    page.evaluate("WETPAINT.debug.deposit({hex:'#ffcb00',x:.79,y:.31,angle:0,curl:0})")
     box = page.locator('#area').bounding_box()
     x, y = round(box['x']+.31*box['width']), round(box['y']+.72*box['height'])
     frames = '''async () => { for (let i=0; i<16; i++) await new Promise(requestAnimationFrame); }'''
@@ -453,10 +605,14 @@ def run(browser, shots, touch):
         if touch:
             if browser.browser_type.name == 'chromium':
                 knife_contact(page, shots, True)
+                blade_footprint(page, shots, True)
             round_trip(page)
             check_chip(page, shots)
         else:
             knife_contact(page, shots, False)
+            blade_footprint(page, shots, False)
+            blade_sweep_and_pickup_batch(page)
+            knife_picks_up_paint(page, shots)
             knife_direction(page, shots)
             check_preview(page)
             undo_preserves_blend(page)

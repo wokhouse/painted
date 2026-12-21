@@ -96,18 +96,20 @@ export function knifeGlass() {
     shader.vertexShader=shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute float glassDepth, glassCross;
-        varying float vGlassDepth, vKnifeFace, vGlassCross, vKnifeX;
+        varying float vGlassDepth, vKnifeFace, vGlassCross;
+        varying vec2 vKnifeLocal;
         varying vec3 vKnifePlane, vKnifeSide;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vGlassDepth = glassDepth;
         vKnifeFace = abs(normal.z);
         vGlassCross = glassCross;
-        vKnifeX = position.x;
+        vKnifeLocal = position.xy;
         vKnifePlane = normalize(mat3(modelViewMatrix)*vec3(0.0, 0.0, 1.0));
         vKnifeSide = normalize(mat3(modelViewMatrix)*vec3(0.0, 1.0, 0.0));`);
     shader.fragmentShader=shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying float vGlassDepth, vKnifeFace, vGlassCross, vKnifeX;
+        varying float vGlassDepth, vKnifeFace, vGlassCross;
+        varying vec2 vKnifeLocal;
         varying vec3 vKnifePlane, vKnifeSide;`)
       .replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
         ${bevelDiffraction}`)
@@ -119,7 +121,7 @@ export function knifeGlass() {
         vec3 across = vKnifePlane - dot(normal, vKnifePlane)*normal;
         across /= max(length(across), 0.001);
         // The return path bends through the rounded shoulder before exiting.
-        float wave = 0.06*sin(vKnifeX*0.39 + vGlassCross*2.2);
+        float wave = 0.06*sin(vKnifeLocal.x*0.39 + vGlassCross*2.2);
         float castCurve = 0.42*vGlassCross + wave;
         vec3 wall = normalize(normal + across * 0.26 + vKnifeSide * castCurve);
         float shoulder = smoothstep(0.12,0.49,abs(vGlassCross)) * smoothstep(0.13,0.42,vKnifeFace);
@@ -127,6 +129,46 @@ export function knifeGlass() {
         totalSpecular = max(vec3(0.0), totalSpecular + diffractBevel(geometryViewDir, normal, across, 0.92*bevelFace, 1350.0));`);
   };
   return mat;
+}
+
+export function knifePaint(film,{length,low,high}) {
+  // Like the paint relief, this blends in the opaque pass so the glass's
+  // transmission buffer sees it. Only the underside has these triangles.
+  return new THREE.ShaderMaterial({
+    side:THREE.DoubleSide, depthWrite:false,
+    blending:THREE.CustomBlending, blendSrcAlpha:THREE.OneFactor,
+    uniforms:{bladePaint:{value:film}, bladePaintSize:{value:new THREE.Vector3(length,low,high-low)}},
+    vertexShader:`
+      attribute float glassUnderside;
+      varying float underside;
+      varying vec2 local;
+      varying vec3 filmNormal;
+      void main(){
+        underside = glassUnderside;
+        local = position.xy;
+        filmNormal = normalMatrix * normal;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+      }`,
+    fragmentShader:`
+      varying float underside;
+      varying vec2 local;
+      varying vec3 filmNormal;
+      uniform sampler2D bladePaint;
+      uniform vec3 bladePaintSize;
+      void main(){
+        vec2 uv = (local-vec2(0.0,bladePaintSize.y))/bladePaintSize.xz;
+        uv.y += 0.009*sin(local.x*2.0 + local.y*6.0);
+        vec4 coat = texture2D(bladePaint,uv);
+        float shoulder = (1.0-smoothstep(0.92,1.0,uv.x))*smoothstep(0.08,0.45,underside);
+        float amount = 0.94*smoothstep(0.035,0.89,coat.a)*shoulder;
+        if(amount < 0.003) discard;
+        vec3 n = normalize(filmNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+        float light = 0.72 + 0.26*max(0.0,dot(n,vec3(-0.32,0.57,0.76)));
+        gl_FragColor = vec4((coat.rgb/max(coat.a,0.001))*light,amount);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  });
 }
 
 // Warp the slab and its shadow together, keeping the original coordinates

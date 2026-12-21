@@ -15,6 +15,13 @@ const sections = [
   [48.25, 0, 1.52, 3.8, 0]
 ];
 
+// Convex footprint of the working blade, not the neck or handle. Derive
+// it from the same cross sections that generate the drawn knife.
+const edge = ([x,width,center,height],sign)=>[x,center+sign*width,height];
+export const bladeOutline = [sections[0].slice(0,3),edge(sections[4],-1),
+  edge(sections[8],-1),edge(sections[8],1),edge(sections[4],1)];
+export const bladeFilmBox = {length:bladeOutline[2][0],low:bladeOutline[2][1],high:bladeOutline[3][1]};
+
 // Limit tangent slopes at each turning point so interpolation cannot pinch
 // the neck, overshoot the blade edge or flatten the inside of a rounded cap.
 function slope(i, column) {
@@ -34,7 +41,7 @@ function profile(i, column, t) {
 }
 
 export function knifeGeometry() {
-  const positions = [0,0,0], thickness = [.15], crossSection = [0], triangles = [];
+  const positions = [0,0,0], thickness = [.15], crossSection = [0], underside = [0], triangles = [];
   const sides = 32, count = 5;
   const rings = (sections.length-1)*count-1;
   const signedPow = (value, power) => Math.sign(value)*Math.abs(value)**power;
@@ -47,8 +54,10 @@ export function knifeGeometry() {
     for (let k=0; k<sides; k++) {
       const angle = k*2*Math.PI/sides;
       const across = signedPow(Math.cos(angle),power);
-      positions.push(x, y+w*across, z+h*signedPow(Math.sin(angle),power));
+      const up = k===0 || k===sides/2 ? 0 : signedPow(Math.sin(angle),power);
+      positions.push(x, y+w*across, z+h*up);
       crossSection.push(across);
+      underside.push(-up);
       // The tint and refraction follow the glass thickness, including the bevel.
       thickness.push(.15+2*h*Math.abs(Math.sin(angle))**power);
     }
@@ -57,6 +66,7 @@ export function knifeGeometry() {
   positions.push(end,offset,height);
   thickness.push(.15);
   crossSection.push(0);
+  underside.push(0);
   const tail = 1+rings*sides;
   for (let k=0; k<sides; k++) {
     const next = (k+1)%sides;
@@ -72,6 +82,24 @@ export function knifeGeometry() {
   geometry.setAttribute('position',new Float32BufferAttribute(positions,3));
   geometry.setAttribute('glassDepth',new Float32BufferAttribute(thickness,1));
   geometry.setAttribute('glassCross',new Float32BufferAttribute(crossSection,1));
+  geometry.setAttribute('glassUnderside',new Float32BufferAttribute(underside,1));
   geometry.computeVertexNormals();
+  return geometry;
+}
+
+export function knifeSoleGeometry(body) {
+  const {position,normal,glassUnderside}=body.attributes;
+  const src=body.index.array, sole=[];
+  for(let i=0;i<src.length;i+=3) {
+    const a=src[i], b=src[i+1], c=src[i+2];
+    if(Math.min(glassUnderside.getX(a),glassUnderside.getX(b),glassUnderside.getX(c))<0) continue;
+    if(Math.max(position.getX(a),position.getX(b),position.getX(c))>bladeFilmBox.length) continue;
+    sole.push(a,b,c);
+  }
+  const geometry=new BufferGeometry();
+  geometry.setIndex(sole);
+  geometry.setAttribute('position',position);
+  geometry.setAttribute('normal',normal);
+  geometry.setAttribute('glassUnderside',glassUnderside);
   return geometry;
 }

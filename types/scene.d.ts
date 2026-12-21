@@ -15,6 +15,7 @@ type Snapshot = {
   remaining: number;
   settle: number;
   span: number;
+  film: Uint8Array;
 };
 
 export interface PaintScene {

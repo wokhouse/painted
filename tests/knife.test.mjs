@@ -114,3 +114,26 @@ test('the blade widens toward its shoulder before a narrow, offset handle', asyn
   assert.ok(crown.center-transition.center > .08 && crown.center-transition.center < .35,
     'the transition should turn gently back from the neck into the grip');
 });
+
+test('the paint film uses only the glass blade underside', async () => {
+  const { knifeSoleGeometry, bladeFilmBox } = await import('../knife.js');
+  assert.equal(typeof knifeSoleGeometry,'function','missing a separate underside for pigment');
+  const body = await geometry();
+  const film = knifeSoleGeometry(body);
+  const {position} = body.attributes;
+  const bounds = new Map();
+  for(let i=0;i<position.count;i++) {
+    const x=position.getX(i), z=position.getZ(i), [lo,hi]=bounds.get(x) ?? [Infinity,-Infinity];
+    bounds.set(x,[Math.min(z,lo),Math.max(z,hi)]);
+  }
+  assert.equal(film.attributes.position,position,'film must conform to the glass mesh');
+  assert.ok(film.index.count > 1000,'underside is empty or too sparse');
+  let bottom=0;
+  for(const i of film.index.array) {
+    const x=position.getX(i), z=position.getZ(i), [lo,hi]=bounds.get(x);
+    assert.ok(x<=bladeFilmBox.length,'film reaches the neck or grip');
+    assert.ok(z<=(lo+hi)/2+1e-6,'film covers a top-face vertex');
+    if(z<(lo+hi)/2-.1) bottom++;
+  }
+  assert.ok(bottom>100,'film must include the bottom face, not just the rim');
+});

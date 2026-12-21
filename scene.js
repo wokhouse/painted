@@ -1,9 +1,9 @@
 import * as THREE from './vendor/three/three.module.js';
 import { aeroSky, airbrush, environment, sceneBackdrop, texture } from './scenery.js';
 import { createPaint } from './paint.js';
-import { glass, knifeGlass, paletteGlass } from './glass.js';
+import { glass, knifeGlass, knifePaint, paletteGlass } from './glass.js';
 import { createTilt, knifeAim } from './tilt.js';
-import { knifeGeometry } from './knife.js';
+import { bladeOutline, bladeFilmBox, knifeGeometry, knifeSoleGeometry } from './knife.js';
 
 function rounded(w,h,r) {
   const x = w/2, y = h/2;
@@ -53,12 +53,17 @@ function palette(w,h,environment) {
 
 const knifeAngle=.74, knifeRoll=-.26;
 
-function spatula() {
-  const tool=new THREE.Mesh(knifeGeometry(),knifeGlass());
+function spatula(film) {
+  const body=knifeGeometry();
+  const tool=new THREE.Mesh(body,knifeGlass());
+  const sole=new THREE.Mesh(knifeSoleGeometry(body),knifePaint(film,bladeFilmBox));
+  sole.renderOrder=5;
+  sole.visible=false;
+  tool.add(sole);
   // Roll about the long axis without moving the tip off the pointer.
   tool.rotation.order='ZYX';
   tool.rotation.x=knifeRoll;
-  return tool;
+  return {tool,filmLayer:sole};
 }
 
 // The pigment core is opaque so it appears in the glass transmission pass.
@@ -111,7 +116,7 @@ export function createScene(canvas,area,onStir,onRelease) {
   sky.position.z=-300;
   const cardLight=sky.material.uniforms;
   let cardHex;
-  const paint=createPaint(), tool=spatula();
+  const paint=createPaint(), {tool,filmLayer}=spatula(paint.knifeFilm);
   const {tube,pigment}=pigmentTube();
   scene.add(sky,sun,tool);
   live.add(sun.clone(),tube);
@@ -323,12 +328,41 @@ export function createScene(canvas,area,onStir,onRelease) {
   // Intersect the orthographic pointer ray with the tilted paint plane.
   // This also puts the tube, blade tip and the solver in the same UVs.
   const plane=new THREE.Plane(new THREE.Vector3(0,0,1),0);
+  const worldToPaint=new THREE.Matrix4(), paintBasis=new THREE.Matrix3();
+  const sole=bladeOutline.map(p=>new THREE.Vector3(...p));
+  const filmAxes=[new THREE.Vector3(0,bladeFilmBox.low,0),new THREE.Vector3(bladeFilmBox.length,0,0),
+    new THREE.Vector3(0,bladeFilmBox.high-bladeFilmBox.low,0)];
+  const projected=new THREE.Vector3(), paintRay=new THREE.Vector3();
+  const footprint=new Float32Array(2*sole.length), filmProjection=new Float32Array(6);
+  function projectOffset(local) {
+    projected.copy(local).multiplyScalar(tool.scale.x).applyQuaternion(tool.quaternion);
+    projected.applyMatrix3(paintBasis);
+    return projected.addScaledVector(paintRay,-projected.z/paintRay.z);
+  }
+  function projectBlade() {
+    paint.mesh.updateWorldMatrix(true,false);
+    paintBasis.setFromMatrix4(worldToPaint.copy(paint.mesh.matrixWorld).invert());
+    paintRay.set(0,0,1).applyMatrix3(paintBasis);
+    for(let i=0;i<sole.length;i++) {
+      // Project the visible blade to the same tilted plane as the pointer
+      // ray. Keep the offsets in board units, not stretched UVs.
+      projectOffset(sole[i]);
+      footprint[2*i]=projected.x*paint.mesh.scale.x;
+      footprint[2*i+1]=projected.y*paint.mesh.scale.y;
+    }
+    for(let i=0;i<filmAxes.length;i++) {
+      projectOffset(filmAxes[i]);
+      filmProjection[2*i]=projected.x;
+      filmProjection[2*i+1]=projected.y;
+    }
+    return footprint;
+  }
   function point(e) {
     if(!board) return null;
     const p = new THREE.Vector3(e.clientX-width/2,height/2-e.clientY,camera.position.z);
     paint.mesh.updateWorldMatrix(true,false);
     const ray=new THREE.Ray(p,new THREE.Vector3(0,0,-1));
-    ray.applyMatrix4(paint.mesh.matrixWorld.clone().invert());
+    ray.applyMatrix4(worldToPaint.copy(paint.mesh.matrixWorld).invert());
     const local=ray.intersectPlane(plane,new THREE.Vector3());
     // A captured swipe can cross the edge in one sample. Finish its
     // swath at the paint boundary instead of dropping the entire segment.
@@ -380,7 +414,8 @@ export function createScene(canvas,area,onStir,onRelease) {
     if(!p || !paint.canStir()) return;
     bladeLean.set(0,0,0);
     bladeTarget.set(0,0,0);
-    drag={...paint.clampBlade(p.x,p.y),wet:paint.touchesPaint(p.x,p.y),screenX:e.clientX,screenY:e.clientY};
+    tool.rotation.set(knifeRoll,0,knifeAngle);
+    drag={...paint.clampBlade(p.x,p.y),wet:paint.touchesPaint(p.x,p.y,projectBlade()),screenX:e.clientX,screenY:e.clientY};
     placeBlade(drag.x,drag.y);
     canvas.setPointerCapture(e.pointerId);
   };
@@ -394,6 +429,7 @@ export function createScene(canvas,area,onStir,onRelease) {
     steerBlade(e);
     const samples=e.getCoalescedEvents?.();
     const scale=paint.mesh.scale;
+    const shape=projectBlade();
     let distance=0;
     for(const sample of samples?.length ? samples : [e]) {
       const p=point(sample);
@@ -405,8 +441,8 @@ export function createScene(canvas,area,onStir,onRelease) {
       const steps=Math.ceil(Math.hypot(dx*scale.x,dy*scale.y)/size/.013);
       for(let i=1;i<=steps;i++) {
         const u=x+dx*i/steps, v=y+dy*i/steps;
-        drag.wet ||= paint.touchesPaint(u,v);
-        if(drag.wet && paint.stir(u,v,u-drag.x,v-drag.y)) {
+        drag.wet ||= paint.touchesPaint(u,v,shape,u-drag.x,v-drag.y);
+        if(drag.wet && paint.stir(u,v,u-drag.x,v-drag.y,shape,filmProjection)) {
           distance+=Math.hypot((u-drag.x)*scale.x,(v-drag.y)*scale.y);
         }
         drag.x=u;
@@ -447,7 +483,7 @@ export function createScene(canvas,area,onStir,onRelease) {
   resize.observe(canvas);
   if(card) resize.observe(card);
   const lastPosition=new THREE.Vector3(), lastRotation=new THREE.Quaternion();
-  let scripted=false, released=true, last=performance.now(), lastSurface, wasAnimating=false;
+  let scripted=false, released=true, last=performance.now(), lastSurface, lastFilm, wasAnimating=false;
   function frame(now){
     const elapsed=now-last;
     const dt=Math.max(0,elapsed/1000);
@@ -464,7 +500,9 @@ export function createScene(canvas,area,onStir,onRelease) {
     }
     const tilting=applyTilt(tilt.update(dt));
     updateTube(Math.min(.05,dt));
-    const tip=paint.update(Math.min(.05,dt));
+    const folding=paint.revealing && parked;
+    if(folding) tool.rotation.set(knifeRoll,0,knifeAngle);
+    const tip=paint.update(Math.min(.05,dt),folding ? projectBlade() : undefined,folding ? filmProjection : undefined);
     if(tip && parked) {
       tool.position.copy(tip);
       tool.position.z+=unit;
@@ -495,11 +533,17 @@ export function createScene(canvas,area,onStir,onRelease) {
     // The flying bead is DOM-only. Draw the tube and cut
     // through their last visible frame, then once more to clear them.
     const animating=scripted || tube.visible;
-    const redraw=dirty || moved || animating || wasAnimating || paint.surfaceVersion!==lastSurface;
+    const filmChanged=paint.knifeFilm.version!==lastFilm;
+    if(filmChanged) {
+      filmLayer.visible=paint.hasKnifeFilm;
+      if(tool.parent===scene) dirty=true;
+    }
+    const redraw=dirty || moved || animating || wasAnimating || paint.surfaceVersion!==lastSurface || filmChanged;
     wasAnimating=animating;
     lastPosition.copy(tool.position);
     lastRotation.copy(tool.quaternion);
     lastSurface=paint.surfaceVersion;
+    lastFilm=paint.knifeFilm.version;
     if(dirty) {
       renderer.setRenderTarget(still);
       renderer.render(scene,camera);

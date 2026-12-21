@@ -265,8 +265,8 @@ cat >> "$page" <<'HTML'
     canvas.setPointerCapture=()=>{};
     canvas.hasPointerCapture=()=>true;
     try {
-      canvas.onpointerdown(pointer(.25));
-      canvas.onpointermove(pointer(.35));
+      canvas.onpointerdown(pointer(.17));
+      canvas.onpointermove(pointer(.23));
       const dry=events.applied===applied && game.state().progress===progress &&
         material().every((value,i)=>value===before[i]);
       canvas.onpointermove(pointer(.57));

@@ -102,7 +102,7 @@ h1 {
   font-weight: 850;
   line-height: 1;
 }
-h1 svg { filter: url(#ink); width: 1.12em; height: 1.25em }
+.brand-mark { flex: none; width: 1.45em; height: 1.45em; margin: -.10em -.08em }
 .stats, .stats span { display: flex; align-items: center; gap: 4px }
 .stats { gap: 12px; font-size: 14px; font-variant-numeric: tabular-nums }
 .stats span + span { padding-left: 12px; border-left: 1px solid #00000033 }
