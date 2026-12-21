@@ -1,0 +1,95 @@
+name: ci and pages
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: types, physics, and release assets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm run typecheck
+      - run: node --test tests/*.test.mjs
+      - run: node tools/paint-data.mjs --check
+      - run: node tools/release.mjs --check
+      - name: Check the module graph in the Pages package
+        run: |
+          bash tools/stage-pages.sh "$RUNNER_TEMP/wet-paint-pages"
+          cd "$RUNNER_TEMP/wet-paint-pages"
+          node "$GITHUB_WORKSPACE/tools/release.mjs" --check
+
+  browser:
+    name: browser (${{ matrix.engine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: printf 'PLAYWRIGHT_BROWSERS_PATH=%s/wet-paint-browsers\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install playwright==1.66.1 pillow==13.0.0
+      - env:
+          ENGINE: ${{ matrix.engine }}
+        run: python -m playwright install --with-deps "$ENGINE"
+      - if: matrix.engine == 'webkit'
+        run: python tests/browser.py --webkit
+      - if: matrix.engine == 'chromium'
+        run: python tests/browser.py
+      - if: matrix.engine == 'chromium'
+        env:
+          SMOKE_VTIME: '240000'
+        run: bash tests/smoke.sh
+
+  pages:
+    name: deploy verified static site
+    needs: [node, browser]
+    # Do not enable until the browser-delivered pigment data can be redistributed.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request' &&
+      vars.PAGES_DATA_CLEARED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - run: bash tools/stage-pages.sh "$RUNNER_TEMP/wet-paint-pages"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/wet-paint-pages
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

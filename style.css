@@ -1,0 +1,364 @@
+/* Nunito — SIL OFL 1.1 (vendor/fonts/OFL.txt), the playful rounded sans. */
+@font-face {
+  font-family: "Nunito"; font-style: normal; font-weight: 200 1000; font-display: swap;
+  src: url(vendor/fonts/nunito-normal-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Nunito"; font-style: normal; font-weight: 200 1000; font-display: swap;
+  src: url(vendor/fonts/nunito-normal-latin-ext.woff2) format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Nunito"; font-style: italic; font-weight: 200 1000; font-display: swap;
+  src: url(vendor/fonts/nunito-italic-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Nunito"; font-style: italic; font-weight: 200 1000; font-display: swap;
+  src: url(vendor/fonts/nunito-italic-latin-ext.woff2) format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+:root {
+  font-family: "Nunito", ui-rounded, system-ui, sans-serif;
+  color: var(--ink);
+  --ink: #000;
+  --accent: #0c6173;
+  --radius: 24px;
+  --inset: 16px;
+  --tile: 12px;
+  --gap: 12px;
+  --pad: 16px;
+  --target-size: clamp(130px,calc(16vh + 22px),182px);
+  --target-tuck: 44px;
+  --target-space: calc(var(--target-size) - var(--target-tuck));
+  line-height: 1.25;
+  font-weight: 700;
+  -webkit-text-size-adjust: 100%;
+}
+* { box-sizing: border-box }
+html {
+  color-scheme: light;
+  background: #f5f2e9;
+}
+body {
+  margin: 0; overflow: hidden; user-select: none; -webkit-user-select: none;
+  background: #f5f2e9;
+}
+.defs { position: absolute; width: 0; height: 0 }
+#palette { width: 100%; height: 100%; position: fixed; inset: 0; z-index: 1; touch-action: none }
+main {
+  position: fixed;
+  inset: 0; z-index: 2;
+  padding: max(var(--gap),env(safe-area-inset-top)) max(var(--pad),env(safe-area-inset-right))
+    max(var(--gap),env(safe-area-inset-bottom)) max(var(--pad),env(safe-area-inset-left));
+  display: grid;
+  grid-template: "header" auto "." var(--target-space) "area" minmax(0,1fr) "controls" auto "dock" auto / minmax(0,1fr);
+  gap: var(--gap);
+  justify-items: center;
+  container-type: size;
+  pointer-events: none;
+}
+.glass { border: none; border-radius: var(--radius); background: transparent }
+button {
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  font-weight: 800;
+  padding: 4px;
+  min-height: 44px;
+  border: none;
+  border-radius: var(--inset);
+  background: none;
+  touch-action: manipulation;
+  pointer-events: auto;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform .15s, background-color .15s, box-shadow .15s;
+}
+@media (hover: hover) {
+  button:enabled:hover { background-color: #00000014 }
+  /* Leave the dock itself unframed; only its paint and keyboard focus show. */
+  .bottle:enabled:hover { background-color: transparent; transform: translateY(-2px) }
+}
+button:enabled:active { background-color: #00000029 }
+button:enabled:active:not(.glass) { transform: scale(.96) }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0 }
+button:disabled { cursor: default }
+button:disabled .icon { opacity: .68 }
+.icon {
+  width: 20px; height: 20px;
+  fill: none; stroke: currentColor; stroke-width: 2.2;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+header { grid-area: header; display: flex; align-items: center; width: 100%; gap: 8px; white-space: nowrap }
+h1 {
+  margin: 0 auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  letter-spacing: -.05em;
+  font-size: clamp(24px,7vw,30px);
+  font-style: italic;
+  font-weight: 850;
+  line-height: 1;
+}
+h1 svg { filter: url(#ink); width: 1.12em; height: 1.25em }
+.stats, .stats span { display: flex; align-items: center; gap: 4px }
+.stats { gap: 12px; font-size: 14px; font-variant-numeric: tabular-nums }
+.stats span + span { padding-left: 12px; border-left: 1px solid #00000033 }
+b, strong { font-weight: 850 }
+#help { flex: 0 0 44px; font-size: 22px }
+.compare { display: flex; gap: 12px; text-align: center; font-size: 14px }
+.compare>div { flex: 1; min-width: 0 }
+/* Leave the bottom of the color unprinted where it sits under the glass. */
+.paint-card {
+  display: flex; flex-direction: column; gap: 3px;
+  width: var(--target-size); aspect-ratio: 1; margin: 0 auto; padding: 11px;
+  background-color: var(--ink); color: #fff; border-radius: var(--inset);
+  box-shadow: 0 1px 2px #00000020, 0 3px 8px #00000014;
+  text-align: left;
+}
+body > .paint-card {
+  position: fixed; left: var(--card-left,calc(50% - var(--target-size)/2)); top: var(--card-top,64px);
+  z-index: 0; pointer-events: none;
+}
+.chip-brand {
+  font-size: 11px; font-weight: 850; letter-spacing: .08em;
+  text-transform: uppercase; margin-bottom: 3px;
+}
+#targetLabel { display: block; font-size: clamp(13px,2.2vh,17px); line-height: 1.1; overflow-wrap: anywhere }
+#targetCode {
+  display: block; font-size: 11px; font-weight: 700;
+  letter-spacing: .07em; font-variant-numeric: tabular-nums;
+}
+.swatch {
+  display: block;
+  height: 36px;
+  border: 2px solid #00000030;
+  border-radius: var(--tile);
+  margin-top: 4px;
+  box-shadow: 0 1px 2px #0000001f;
+}
+.tools button, #submit {
+  display: flex; align-items: center; justify-content: center;
+  flex-direction: column; gap: 4px;
+  min-height: 48px;
+  font-size: 13px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+/* Keep a square work surface between the trays when height permits. */
+#area { grid-area: area; position: relative; display: grid; place-items: center; height: min(100%, 100cqw); aspect-ratio: 1; width: auto; max-width: 100%; min-height: 0; align-self: center }
+[hidden] { display: none !important }
+#hint, #stir { text-align: center; white-space: nowrap }
+#hint:not([hidden]) { display: flex }
+#hint { align-items: center; gap: 4px; padding: 12px 24px 12px 16px; font-size: 18px }
+#hint svg { width: 36px }
+#stir {
+  position: absolute; bottom: 8%; padding: 8px 16px;
+  border-radius: var(--inset);
+  font-size: 14px;
+}
+#stir div { height: 4px; border-radius: 4px; background: var(--ink); margin-top: 4px }
+.controls {
+  grid-area: controls; width: min(100%,600px); display: grid;
+  grid-template-columns: minmax(0,4fr) minmax(76px,1.28fr);
+  gap: var(--gap);
+}
+.tools {
+  display: grid; grid-template-columns: repeat(4,minmax(44px,1fr));
+  padding: 4px; gap: 4px;
+}
+#submit {
+  align-self: center; height: 56px; font-size: 14px;
+  color: #f5f2e9; background-color: var(--ink);
+}
+#submit:enabled:hover, #submit:enabled:active { background-color: #000 }
+button.primary:focus-visible { outline-offset: 2px }
+#submit .icon { stroke-width: 3 }
+.dock { grid-area: dock; width: min(100%,600px); padding: 12px; pointer-events: auto }
+#bottles {
+  display: grid; grid-template-columns: repeat(10,minmax(0,1fr)); gap: 2px;
+}
+#bottles .bottle { grid-column: span 2 }
+#bottles .bottle:nth-child(11) { grid-column: 2 / span 2 }
+.bottle {
+  position: relative; width: 100%; min-width: 0; padding: 0; aspect-ratio: 1.26;
+  border-radius: var(--tile);
+}
+button.bottle:enabled:active { background-color: transparent; transform: none }
+.bottle:nth-child(4n+2) { --daub-nudge: -2px }
+.bottle:nth-child(4n+3) { --daub-nudge: 2px }
+.splat {
+  position: absolute; inset: 3px 1px;
+  width: calc(100% - 2px); height: calc(100% - 6px); object-fit: contain;
+  translate: 0 var(--daub-nudge,0px); pointer-events: none;
+  filter: drop-shadow(0 2px 2px #3f302c42);
+}
+.bead {
+  position: fixed; z-index: 3; left: 0; top: 0; pointer-events: none;
+  border-radius: 50% 50% 50% 50% / 65% 65% 35% 35%;
+  background: radial-gradient(circle at 35% 25%,#fffd,transparent 25%),
+    radial-gradient(circle at 45% 38%,transparent 38%,#0005 72%,#fff9 78%),var(--color);
+  box-shadow: 0 3px 5px #12374340;
+}
+dialog.glass {
+  --sheet-top: max(16px,env(safe-area-inset-top));
+  --sheet-bottom: max(16px,env(safe-area-inset-bottom));
+  inset-block: var(--sheet-top) var(--sheet-bottom);
+  max-height: calc(100% - var(--sheet-top) - var(--sheet-bottom));
+  width: min(calc(100% - 32px),440px); padding: 24px; color: inherit; text-align: center;
+  font-size: 15px; font-weight: 600; line-height: 1.45;
+  background: #f5f2e9;
+}
+/* Keep underlying labels out of the sheet, with the dimmer outside it. */
+body:has(dialog[open]) main, body:has(dialog[open]) > .paint-card { opacity: 0 }
+dialog::backdrop { background: transparent }
+dialog[open] { box-shadow: 0 0 0 150vmax #00000047 }
+dialog button { min-width: 160px; min-height: 48px; padding: 12px 24px; font-size: 16px }
+.help-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px }
+#info .help-actions button { min-width: 0; padding-inline: 14px }
+#resetBest:disabled { opacity: .5 }
+dialog .primary { color: #f5f2e9; background-color: var(--ink); border: none }
+dialog .primary:enabled:hover, dialog .primary:enabled:active { background-color: #000 }
+h2 { margin: 0; font-size: 24px; letter-spacing: -.03em }
+ol, #info aside { text-align: left }
+ol { padding-left: 1.35em; margin-block: 16px }
+li { margin: 8px 0 }
+li::marker { font-weight: 800 }
+aside { background: #0c617312; border: 1px solid #0000001f; border-radius: var(--tile); padding: 12px; margin-bottom: 16px; font-size: 14px }
+#judgment { margin: auto auto 0 }
+#gauge {
+  width: 120px; height: 120px; margin: 0 auto 16px;
+  position: relative;
+  display: flex; flex-direction: column; justify-content: center;
+}
+#gauge::before {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(#0f8fa3 var(--score),#0000001f var(--score));
+  mask: radial-gradient(circle,transparent 57%,black 59%);
+}
+#score { font-size: 44px; line-height: 1.1; letter-spacing: -.04em }
+.compare .swatch { height: 52px; margin-bottom: 4px }
+.compare span:last-child { font-weight: 700 }
+#difference { margin: 12px auto; font-size: 14px }
+#recipe { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px 16px; margin-top: 4px }
+#recipe i { display: inline-block; width: 1em; height: 1em; border-radius: 50%; margin-right: 4px; vertical-align: -.12em; box-shadow: 0 0 0 1px #00000033 }
+
+/* Allow the longer New color label to borrow space from the other tools. */
+@media (min-width: 375px) {
+  .tools { grid-template-columns: repeat(3,minmax(44px,1fr)) minmax(max-content,1fr) }
+}
+@media (max-width: 420px) {
+  #newColor { font-size: 12px; padding-inline: 2px }
+  header, .stats { gap: 4px }
+  .stats span + span { padding-left: 4px }
+}
+@media (max-width: 374px) {
+  :root { --pad: 12px }
+  .stats { font-size: 13px }
+  .tools button { font-size: 12px }
+  #newColor { white-space: normal; line-height: 1.05 }
+}
+@media (max-width: 340px) {
+  h1 { font-size: 20px }
+  .stats { font-size: 12px }
+}
+/* Keep two lines of print and the code above the projected rim. */
+@media (max-height: 800px) {
+  .chip-brand { margin-bottom: 0 }
+}
+@media (max-height: 760px) {
+  :root { --gap: 8px }
+  .paint-card { padding: 8px; gap: 2px; line-height: 1.05 }
+  #targetLabel { font-size: 13px }
+  .swatch { height: 28px }
+  #area { aspect-ratio: 1.3 }
+}
+@media (max-height: 680px) {
+  .dock { padding-block: 8px }
+  .tools button { min-height: 44px }
+  #submit { height: 52px }
+  #hint { font-size: 16px; padding: 8px 16px }
+  #hint svg { width: 28px }
+}
+/* Short portrait displays need a wider board and shorter paint dock. */
+@media (min-width: 400px) and (max-width: 639px) and (max-height: 760px) and (max-aspect-ratio: 1/1) {
+  :root { --target-size: 132px }
+  #area { height: min(100%,calc(100cqw / 1.5)); aspect-ratio: 1.5 }
+  main .dock { padding-block: 4px }
+  main .bottle { aspect-ratio: 1.5 }
+}
+@media (min-width: 640px) {
+  #area { width: 100%; height: 100%; aspect-ratio: auto }
+  #bottles { grid-template-columns: repeat(7,minmax(0,1fr)) }
+  #bottles .bottle:nth-child(n) { grid-column: auto }
+}
+/* Share the top row with the target on wide screens. Fit seven pairs of
+   pigments to the available shelf height, independent of the target name. */
+@media (min-width: 870px) and (min-aspect-ratio: 11/10), (min-aspect-ratio: 15/10),
+  (max-height: 530px) and (min-aspect-ratio: 4/3) {
+  main {
+    --shelf: clamp(184px,18vw,232px);
+    --gap: 16px;
+    grid-template-columns: minmax(0,1fr) var(--shelf);
+    grid-template-areas: "header header" ". ." "area dock" "controls dock";
+    grid-template-rows: auto var(--target-space) minmax(0,1fr) auto;
+    column-gap: 24px;
+    padding: max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right))
+      max(24px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left));
+  }
+  header { gap: 16px }
+  h1 { font-size: clamp(28px,3.2vw,40px) }
+  .stats { font-size: 16px }
+  #area { max-width: 1050px; width: 100%; height: 100%; aspect-ratio: auto }
+  .tools button, #submit { flex-direction: row; gap: 6px; font-size: 15px }
+  #submit { font-size: 17px }
+  .dock {
+    align-self: center;
+    display: flex; flex-direction: column; gap: 8px;
+    height: min(100%,840px); padding: 16px 12px;
+  }
+  #bottles {
+    flex: 1; min-height: 0;
+    grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: repeat(7,minmax(44px,1fr));
+  }
+  #bottles .bottle:nth-child(n) { grid-column: auto; aspect-ratio: auto }
+}
+@media (max-height: 680px) and (min-aspect-ratio: 15/10),
+  (max-height: 530px) and (min-aspect-ratio: 4/3) {
+  main {
+    --gap: 8px; column-gap: 12px;
+    padding-block: max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-bottom));
+  }
+  .dock { padding: 12px }
+  .stats { font-size: 14px }
+}
+@media (max-height: 530px) and (min-aspect-ratio: 4/3) {
+  :root { --target-size: 118px }
+  main { --shelf: 292px; padding-inline: max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right)) }
+  #bottles { grid-template-columns: repeat(10,minmax(0,1fr)); grid-template-rows: repeat(3,minmax(44px,1fr)) }
+  #bottles .bottle:nth-child(n) { grid-column: span 2 }
+  #bottles .bottle:nth-child(11) { grid-column: 2 / span 2 }
+  h1 { font-size: 22px }
+  header { gap: 4px }
+  #targetLabel { font-size: 12px }
+  .tools button, #submit { flex-direction: column; font-size: 13px; gap: 2px }
+}
+@media (max-width: 780px) and (max-height: 530px) and (min-aspect-ratio: 4/3) {
+  main {
+    --shelf: clamp(252px,44vw,292px); column-gap: 8px;
+    grid-template-areas: "header header" ". dock" "area dock" "controls controls";
+  }
+  h1 { font-size: 20px }
+  .stats { gap: 4px; font-size: 12px }
+  .stats span + span { padding-left: 4px }
+  .tools button, #submit { flex-direction: row; font-size: 12px; gap: 4px }
+}
+@media (max-height: 400px) and (min-aspect-ratio: 4/3) {
+  #hint { font-size: 13px; padding: 4px; margin-top: 24px }
+  #hint svg { width: 20px }
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none }
+}

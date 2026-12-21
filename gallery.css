@@ -1,0 +1,55 @@
+/* Component gallery page — only layout and the sheet/dialog mirror.
+   Every component itself is styled by style.css exactly as in the game. */
+
+body.gallery-page { overflow-x: hidden; overflow-y: auto; background: #f5f2e9; }
+#backdrop {
+  position: fixed; inset: 0; width: 100%; height: 100%;
+  pointer-events: none;
+}
+.gallery {
+  position: relative; z-index: 1;
+  width: min(100%, 600px);
+  margin: 0 auto;
+  padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(72px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  display: flex; flex-direction: column; gap: 28px;
+}
+.gallery-head { padding-top: 8px; }
+.gallery-head h1 { margin: 0; font-size: clamp(28px, 8vw, 40px); }
+.gallery-sub { margin: 8px 0 0; font-size: 13px; font-weight: 700; opacity: .78; }
+
+.station { display: flex; flex-direction: column; gap: 10px; }
+.cap {
+  margin: 0; font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
+  font-weight: 850; opacity: .74;
+}
+.stage { display: flex; justify-content: center; align-items: center; min-height: 36px; }
+.stage.wide { display: block; }
+
+/* palette slab reference box */
+.slab-slot { width: min(100%, 330px); aspect-ratio: 1.16; }
+
+/* keep each component near its in-game size */
+.gallery .tools { width: min(100%, 420px); }
+.gallery #submit { width: min(100%, 200px); }
+.gallery #stir { position: relative; bottom: auto; }
+.gallery .dock { display: block; height: auto; }
+.gallery #bottles { grid-template-rows: none; }
+.gallery #bottles .bottle:nth-child(n) { aspect-ratio: 1.5; }
+.gallery .tiles {
+  display: grid; width: min(100%,400px);
+  grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px;
+}
+.gallery .tiles .bottle { pointer-events: auto; }
+.gallery .bead-stage { gap: 26px; padding: 10px 0; }
+.gallery .bead { position: relative; left: auto; top: auto; display: block; width: 28px; height: 28px; }
+
+/* dialog sheets shown inline instead of modal */
+.sheet {
+  width: min(100%, 440px); margin: 0 auto; padding: 24px;
+  color: inherit; text-align: center;
+  font-size: 15px; font-weight: 600; line-height: 1.45;
+  background: #f5f2e9;
+}
+.sheet button { min-width: 160px; min-height: 48px; padding: 12px 24px; font-size: 16px; }
+.sheet .primary { color: #f5f2e9; background-color: var(--ink); border: none; }

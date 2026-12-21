@@ -1,0 +1,402 @@
+# /// script
+# dependencies = ["playwright==1.66.1", "pillow==13.0.0"]
+# ///
+"""Run from the repo root: uv run tests/browser.py [--webkit] [--shots DIR].
+
+Use CH=/path/to/chrome-headless-shell as in smoke.sh, or install matching
+browsers with `uvx playwright@1.66.1 install chromium webkit`. WebKit runs
+separately; a mobile viewport on Linux is not an iPhone or Safari test.
+"""
+
+import argparse
+import io
+import os
+import platform
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+
+from PIL import Image, ImageColor
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+ADDRESS = ('127.0.0.1', int(os.getenv('WET_PAINT_TEST_PORT', '8666')))
+URL = f'http://{ADDRESS[0]}:{ADDRESS[1]}/'
+YELLOW = '[data-pid="cadyellow"]'
+BLUE = '[data-pid="cobaltblue"]'
+
+
+class Static(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+def state(page):
+    return page.evaluate('WETPAINT.state()')
+
+
+def check_mix(page, masses):
+    game = state(page)
+    if not masses:
+        assert page.evaluate('WETPAINT.debug.material() === null'), 'paint left on empty board'
+    assert game['masses'] == masses, game
+    assert game['used'] == game['drops'] == sum(masses.values()), game
+    assert game['canUndo'] == bool(masses) == page.locator('#undo').is_enabled(), game
+    assert game['result'] is None and page.locator('#submit').is_enabled() == bool(masses), game
+    assert page.locator('#hint').is_visible() == (not masses), f'wrong hint visibility: {game}'
+
+
+def check_meta(page, number, best):
+    game = state(page)
+    assert (game['round'], game['best']) == (number, best), game
+    assert page.locator('#round').inner_text() == str(number)
+    assert page.locator('#best').inner_text() == f'{best}%'
+    saved = page.evaluate("JSON.parse(localStorage.getItem('wetpaint.v1'))")
+    assert (saved['round'], saved['best']) == (number, best), saved
+
+
+def first_drop(page, touch):
+    check_mix(page, {})
+    # Observe the actual click as it bubbles, before an animation can hide
+    # a late UI update. A touch must generate just one committed drop.
+    page.evaluate('''() => {
+      window.taps = [];
+      const dock = document.querySelector('#bottles');
+      dock.addEventListener('pointerdown', e => {
+        if (e.isTrusted) taps.push(e.pointerType);
+      });
+      dock.addEventListener('click', e => {
+        if (e.isTrusted) taps.push([WETPAINT.state().used,
+          document.querySelector('#hint').getClientRects().length]);
+      });
+    }''')
+    press = page.tap if touch else page.click
+    press(YELLOW)
+    page.wait_for_function('taps.length >= 2')
+    events = page.evaluate('taps.splice(0)')
+    assert events == ['touch' if touch else 'mouse', [1, 0]], events
+    check_mix(page, {'cadyellow': 1})
+    press('#undo')
+    page.locator('#hint').wait_for()
+    check_mix(page, {})
+    print(f'first drop + undo: {events}')
+
+
+def check_preview(page):
+    # The fresh skin contains the actual five-band GLSL output before lighting
+    # or auto-settle. Compare a fully covered cell to each scoring swatch.
+    errors = page.evaluate("""async () => {
+      const { PAINTS, paintColor } = await import('./engine.js');
+      return PAINTS.map(({id, hex}) => {
+        WETPAINT.squeeze(id);
+        const {skin} = WETPAINT.debug.snapshot().fields;
+        const end = skin.findIndex((v,i) => i%4 === 3 && v >= .49);
+        if (end < 0) throw Error(`Missing film for ${id}`);
+        const rgb = paintColor(hex).lRGB;
+        const error = Math.max(...rgb.map((v,i) => 255*Math.abs(v - skin[end-3+i]/skin[end])));
+        document.querySelector('#undo').click();
+        return error;
+      });
+    }""")
+    assert len(errors) == 14 and max(errors) < 8, errors
+    check_mix(page, {})
+    print(f'fresh shader film vs scoring swatches: max linear channel error {max(errors):.2f}/255')
+
+
+def round_trip(page):
+    # Only fixture setup uses setTarget. A near match catches a hard-coded
+    # perfect score and guarantees a nonzero best for reset testing.
+    page.evaluate("WETPAINT.setTarget([['cadyellow',1],['cobaltblue',1]])")
+    # Precompute coordinates: no locator stability checks, frame waits or
+    # sleeps between taps. Include consecutive taps on the same daub.
+    points = page.evaluate('''selectors => selectors.map(selector => {
+      const r = document.querySelector(selector).getBoundingClientRect();
+      return [r.left+r.width/2, r.top+r.height/2];
+    })''', [YELLOW, YELLOW, BLUE, YELLOW, BLUE])
+    for point in points:
+        page.touchscreen.tap(*point)
+    page.wait_for_function('n => taps.length >= n', arg=2 * len(points))
+    events = page.evaluate('taps')
+    print(f'burst: {events}')
+    assert events == [event for i in range(1, 6) for event in ('touch', [i, 0])], events
+    check_mix(page, {'cadyellow': 3, 'cobaltblue': 2})
+    page.tap('#submit')
+    page.locator('#judgment[open]').wait_for(timeout=120_000)
+    result = state(page)['result']
+    assert result['score'] == 90 and result['hex'] == '#6A9E59', result
+    assert page.locator('#score').inner_text() == '90'
+    assert page.locator('#goal').get_attribute('aria-label') == '#589964'
+    assert page.locator('#match').get_attribute('aria-label') == '#6A9E59'
+    assert page.locator('#newColor').is_disabled()
+    check_meta(page, 1, 90)
+    page.tap('#next')
+    page.locator('#hint').wait_for()
+    check_meta(page, 2, 90)
+    check_mix(page, {})
+
+    # Skip with a nonzero best and paint on the board. It must clear the
+    # history, not advance the round, record a score or erase the best.
+    previous = state(page)['target']
+    page.tap(YELLOW)
+    check_mix(page, {'cadyellow': 1})
+    page.tap('#newColor')
+    page.locator('#hint').wait_for()
+    target = state(page)['target']
+    assert target['hex'] != previous['hex'] and target['name'] != previous['name']
+    assert page.locator('#targetLabel').inner_text() == target['name']
+    check_meta(page, 2, 90)
+    check_mix(page, {})
+
+    page.tap(YELLOW)
+    page.tap(BLUE)
+    check_mix(page, {'cadyellow': 1, 'cobaltblue': 1})
+    before = state(page)
+    page.tap('#help')
+    page.tap('#resetBest')
+    page.locator('#info').wait_for(state='hidden')
+    assert state(page) == {**before, 'best': 0}, state(page)
+    check_meta(page, 2, 0)
+    page.tap('#undo')
+    check_mix(page, {'cadyellow': 1})
+    assert page.evaluate('WETPAINT.debug.material() !== null'), 'undo lost the first ribbon'
+    page.tap('#undo')
+    page.locator('#hint').wait_for()
+    check_mix(page, {})
+    print(f'submit + next + skip + reset: {result}')
+
+
+def undo_preserves_blend(page):
+    progress = page.evaluate('''async () => {
+      WETPAINT.squeeze('ivoryblack'); WETPAINT.squeeze('titaniumwhite');
+      WETPAINT.mix();
+      for(let i=0;i<25;i++) await new Promise(requestAnimationFrame);
+      const g=WETPAINT, d=g.debug, read=()=>d.samplePaintPixels();
+      // No paint frame can advance between the sample and the restored blend.
+      const before=read(), wasSettling=g.state().settling;
+      document.querySelector('#clear').click(); document.querySelector('#undo').click();
+      return {before, after:read(), wasSettling, settling:g.state().settling};
+    }''')
+    assert progress['wasSettling'] and progress['settling'] and progress['before'] == progress['after'], progress
+    page.wait_for_function('!WETPAINT.state().settling', timeout=120_000)
+    sample = '''() => {
+      const g=WETPAINT, d=g.debug;
+      const points=Array.from({length:441},(_,i)=>[.3+.02*(i%21),.3+.02*Math.floor(i/21)]);
+      return {state:g.state(), hex:g.currentMixHex(), pixels:d.samplePaintPixels(points),
+        field:[...d.material()]};
+    }'''
+    before = page.evaluate(sample)
+    assert before['hex'] == '#44474C' and before['state']['mixed']
+    assert any(any(rgb) for rgb in before['pixels']), 'empty settled surface'
+    for action in ('clear', 'another drop', 'animated drop', 'halve'):
+        if action == 'another drop':
+            page.evaluate("WETPAINT.squeeze('cadyellow')")
+        elif action == 'animated drop':
+            page.click(YELLOW)
+        else:
+            page.click('#' + action)
+        if action == 'halve':
+            assert page.evaluate('WETPAINT.debug.snapshot().settle') == 1
+            cut = page.evaluate(sample)
+            assert cut['hex'] == before['hex']
+            retained = [i for i, rgb in enumerate(cut['pixels']) if any(rgb)]
+            assert 0 < len(retained) < sum(any(rgb) for rgb in before['pixels'])
+            assert all(cut['pixels'][i] == before['pixels'][i] for i in retained)
+        page.click('#undo')
+        after = page.evaluate(sample)
+        assert before['state'] == after['state'] and before['hex'] == after['hex']
+        field_delta = max(abs(a-b) for a, b in zip(before['field'], after['field'], strict=True))
+        pixel_delta = max(abs(v-w) for a, b in zip(before['pixels'], after['pixels'], strict=True)
+                          for v, w in zip(a, b, strict=True))
+        assert field_delta <= 1e-6 and pixel_delta <= 1, (action, field_delta, pixel_delta)
+    page.click('#newColor')
+    print('undo preserves active and settled blends; halve keeps settled color')
+
+
+def undo_after_resize(page):
+    page.evaluate('''() => {
+      const g=WETPAINT;
+      g.squeeze('cadyellow');
+      g.debug.deposit({id:'cadyellow', hex:g.currentMixHex(), x:.13, y:.13});
+      window.priorPaint=g.debug.snapshot();
+    }''')
+    page.click('#clear')
+    page.set_viewport_size({'width':390,'height':844})
+    page.wait_for_function('!WETPAINT.debug.inside(.13,.13)')
+    page.click('#undo')
+    counts = page.evaluate('''() => {
+      const d=WETPAINT.debug, current=d.snapshot();
+      let clipped=0, lost=0;
+      for(const [key, cells] of Object.entries(priorPaint.fields)) {
+        for(let p=0;p<cells.length;p+=4) {
+          const i=p/4;
+          const inside=d.inside((i%64+.5)/64,(Math.floor(i/64)+.5)/64);
+          for(let c=0;c<4;c++) {
+            if(!inside && cells[p+c]!==0) clipped++;
+            if(current.fields[key][p+c] !== (inside ? cells[p+c] : 0)) lost++;
+          }
+        }
+      }
+      return [clipped,lost];
+    }''')
+    assert counts[0] > 0 and counts[1] == 0, counts
+    page.click('#newColor')
+    print(f'undo across resize: {counts[0]} samples clipped by the new domain; valid paint retained')
+
+
+def check_keyboard(page, engine):
+    page.set_viewport_size({'width':844,'height':390})
+    if engine == 'chromium':
+        cdp = page.context.new_cdp_session(page)
+        cdp.send('Emulation.setSafeAreaInsetsOverride', {
+            'insets': {'top':0,'bottom':21,'left':47,'right':47}})
+        cdp.detach()
+    yellow = page.locator(YELLOW)
+    yellow.focus()
+    page.keyboard.press('Space')
+    page.locator('#clear').focus()
+    page.keyboard.press('Enter')
+    assert yellow.evaluate('el => el === document.activeElement'), 'clear lost keyboard focus'
+    page.evaluate("WETPAINT.setTarget([['cadyellow',1],['cobaltblue',1],['rose',1],['ivoryblack',1]])")
+    page.keyboard.press('Space')
+    page.locator('#submit').focus()
+    page.keyboard.press('Enter')
+    dialog = page.locator('#judgment[open]')
+    dialog.wait_for(timeout=120_000)
+    score = dialog.evaluate('''dialog => {
+      const sheet=dialog.getBoundingClientRect(), b=document.querySelector('#score').getBoundingClientRect();
+      return [document.activeElement.id, dialog.scrollTop, b.top >= sheet.top && b.bottom <= sheet.bottom];
+    }''')
+    assert score == ['score', 0, True], score
+    page.keyboard.press('Tab')
+    assert page.locator('#next').evaluate('el => el === document.activeElement')
+    page.keyboard.press('Enter')
+    assert yellow.evaluate('el => el === document.activeElement'), 'next round lost keyboard focus'
+    print('short landscape keyboard: score visible; focus restored after clear and next')
+
+
+def screenshot(page, shots, name):
+    data = page.screenshot(path=shots / f'{name}.png' if shots else None)
+    return Image.open(io.BytesIO(data)).convert('RGB')
+
+
+def check_chip(page, shots):
+    # Screen pixels prove the DOM face is visible. Read the canvas in the
+    # draw frame too: a hole instead of frosted glass would also change RGB.
+    covered = []
+    for pigment in ('ivoryblack', 'titaniumwhite'):
+        sample = page.evaluate('''async id => {
+          WETPAINT.setTarget([[id, 1]]);
+          await new Promise(requestAnimationFrame);
+          const rect = document.querySelector('#targetCard').getBoundingClientRect();
+          const gl = document.querySelector('#palette').getContext('webgl2');
+          const x = Math.floor(rect.left + rect.width/2);
+          const y = Math.floor(rect.top + 6), bottom = Math.floor(rect.bottom);
+          const pixel = row => {
+            const p = new Uint8Array(4);
+            gl.readPixels(x, gl.drawingBufferHeight-1-row, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p);
+            return [...p];
+          };
+          return {x, y, bottom, exposed:pixel(y), glass:pixel(bottom-12),
+            premultiplied:gl.getContextAttributes().premultipliedAlpha};
+        }''', pigment)
+        image = screenshot(page, shots, pigment)
+        x, y, bottom = (sample[k] for k in ('x', 'y', 'bottom'))
+        face = image.getpixel((x, y))
+        glass = image.getpixel((x, bottom-12))
+        print(f'{pigment}: {sample} screen={face}/{glass}')
+        assert sample['premultiplied'] and sample['exposed'] == [0, 0, 0, 0], sample
+        assert face == ImageColor.getrgb(state(page)['target']['hex']), face
+        assert sample['glass'][3] == 255 and list(glass) == sample['glass'][:3], sample
+        covered.append(glass[1])
+    assert covered[1] - covered[0] > 80, covered
+    edge = [image.getpixel((x, row))[1] for row in range(bottom-2, bottom+21)]
+    print(f'white edge contrast: {edge[-1] - min(edge)}')
+    assert edge[-1] - min(edge) >= 15, edge
+
+
+def layout(page, shots, width, height, min_width, min_height):
+    page.set_viewport_size({'width': width, 'height': height})
+    page.evaluate('''async () => {
+      await document.fonts.ready;
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    }''')
+    name = f'{width}x{height}'
+    if shots:
+        screenshot(page, shots, name)
+    assert page.evaluate('[innerWidth, innerHeight]') == [width, height], name
+    boxes = page.evaluate('''() => Object.fromEntries(
+      [...document.querySelectorAll('#area,#targetCard,main button')].map(el => {
+        const {left, top, width, height} = el.getBoundingClientRect();
+        return [el.id || el.dataset.pid, [left, top, width, height]];
+      }))''')
+    left, top, w, h = boxes.pop('area')
+    x, y, size, card_height = boxes.pop('targetCard')
+    print(f'{name}: area={w}x{h} card={size}x{card_height} center offset={x+size/2-left-w/2}')
+    assert w >= min_width and h >= min_height, name
+    assert 0 <= left and left+w <= width and top+h <= height, name
+    if (width, height) == (390, 844):
+        assert abs(w-h) < 1, name
+    assert abs(size-card_height) < 1 and abs(x+size/2-left-w/2) < 1, name
+    assert 0 <= y < top < y+size < top+h and 0 <= x < x+size <= width, name
+    assert len(boxes) == 20, boxes  # help, five controls, fourteen pigments
+    for key, (x, y, w, h) in boxes.items():
+        assert min(w, h) >= 44, (name, key, boxes[key])
+        assert x >= 0 and y >= 0 and x+w <= width and y+h <= height, (name, key, boxes[key])
+
+
+def run(browser, shots, touch):
+    viewport = {'width': 390, 'height': 844} if touch else {'width': 1200, 'height': 800}
+    page = browser.new_page(is_mobile=touch, has_touch=touch, device_scale_factor=1, viewport=viewport)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('console', lambda msg: errors.append(msg.text) if msg.type == 'error' else None)
+    try:
+        page.goto(URL)
+        page.wait_for_function('!!window.WETPAINT')
+        if touch:
+            for dims in [(320, 568, 210, 160), (449, 667, 370, 240),
+                         (844, 390, 480, 160), (390, 844, 350, 350)]:
+                layout(page, shots, *dims)
+        else:
+            layout(page, shots, 1200, 800, 850, 450)
+        first_drop(page, touch)
+        if touch:
+            round_trip(page)
+            check_chip(page, shots)
+        else:
+            check_preview(page)
+            undo_preserves_blend(page)
+            undo_after_resize(page)
+            check_keyboard(page, browser.browser_type.name)
+    finally:
+        page.close()
+        assert not errors, errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--webkit', action='store_true')
+    parser.add_argument('--shots', type=Path)
+    args = parser.parse_args()
+    if not __debug__:
+        raise RuntimeError('Run without -O: assertions are required')
+    with ThreadingHTTPServer(ADDRESS, partial(Static, directory=ROOT)) as server, sync_playwright() as pw:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            browser = pw.webkit.launch() if args.webkit else pw.chromium.launch(
+                executable_path=os.getenv('CH'), args=['--enable-unsafe-swiftshader'])
+            print(f'{platform.system()} {browser.browser_type.name} {browser.version} {URL}')
+            try:
+                run(browser, args.shots, True)
+                run(browser, args.shots, False)
+            finally:
+                browser.close()
+        finally:
+            server.shutdown()
+    print('browser interaction checks passed; console/page errors=0')
+
+
+if __name__ == '__main__':
+    main()
