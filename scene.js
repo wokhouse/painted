@@ -1,8 +1,9 @@
 import * as THREE from './vendor/three/three.module.js';
 import { aeroSky, airbrush, environment, sceneBackdrop, texture } from './scenery.js';
 import { createPaint } from './paint.js';
-import { glass, paletteGlass } from './glass.js';
+import { glass, knifeGlass, paletteGlass } from './glass.js';
 import { createTilt, knifeAim } from './tilt.js';
+import { knifeGeometry } from './knife.js';
 
 function rounded(w,h,r) {
   const x = w/2, y = h/2;
@@ -50,54 +51,14 @@ function palette(w,h,environment) {
   return {board,material,press:shadow.material.uniforms.press};
 }
 
+const knifeAngle=.74, knifeRoll=-.26;
+
 function spatula() {
-  const tool = new THREE.Group();
-  const blade = new THREE.Shape();
-  blade.moveTo(1,-2);
-  blade.quadraticCurveTo(-.5,0,1,2);
-  blade.lineTo(14,4);
-  blade.quadraticCurveTo(18,4,20,0);
-  blade.quadraticCurveTo(18,-4,14,-4);
-  blade.closePath();
-  tool.add(extrude(blade,glass(0x74c4de,2.6,.06,14,.35),.65,.78));
-  const handle=extrude(rounded(23,3.8,1.9),glass(0x5c999b,4,.32,9,.25),1.5,1.18);
-  handle.position.set(34,0,.5);
-  tool.add(handle);
-  const metal = new THREE.MeshStandardMaterial({color:0xe6eeef,metalness:.64,roughness:.36});
-  for(const [x,w,h] of [[21,6,1.5],[24,2,5.2],[26,.5,5.2],[44,.66,5.1]]){
-    const ring = new THREE.Mesh(new THREE.CylinderGeometry(h/2,h/2,w,24),metal);
-    ring.rotation.z=Math.PI/2;
-    ring.position.set(x,0,1);
-    tool.add(ring);
-  }
-  const highlights=overlay(tool,98,14,4,5,c=>{
-    c.strokeStyle='#ffffff94';
-    const bevel=c.createLinearGradient(0,-4,0,4);
-    for(const [p,color] of [[0,'#ffffff98'],[1,'#ffffff00']]) bevel.addColorStop(p,color);
-    c.fillStyle=bevel;
-    c.lineWidth=.33;
-    c.stroke(new Path2D('M1 -2L14 -4Q17 -4 19.5 0Q17 4 14 4L1 2Q-.5 0 1 -2Z'));
-    c.fill(new Path2D('M1 -1.9L15 -3.9L17 -3L1 1ZM27 -1.85L43 -1.85L43 -1.3L27 -.8Z'));
-    c.shadowColor='#183e4f66';
-    c.shadowOffsetY=12;
-    c.shadowBlur=10;
-    c.strokeStyle='#2148517a';
-    c.stroke(new Path2D('M1 2.65L14 4.65Q18 4.5 20 0M25 2.9H44'));
-  });
-  // Integrate just the reflections over a fast sweep for one frame.
-  // The solid blade always stays at the latest contact.
-  const blur=new THREE.InstancedMesh(highlights.geometry,highlights.material.clone(),96);
-  blur.material.opacity=.15;
-  blur.frustumCulled=false;
-  blur.count=0;
-  const pose=new THREE.Matrix4();
-  highlights.updateMatrix();
-  function trace() {
-    if(blur.count>=blur.instanceMatrix.count) return;
-    tool.updateMatrix();
-    blur.setMatrixAt(blur.count++,pose.multiplyMatrices(tool.matrix,highlights.matrix));
-  }
-  return {tool,blur,trace};
+  const tool=new THREE.Mesh(knifeGeometry(),knifeGlass());
+  // Roll about the long axis without moving the tip off the pointer.
+  tool.rotation.order='ZYX';
+  tool.rotation.x=knifeRoll;
+  return tool;
 }
 
 // The pigment core is opaque so it appears in the glass transmission pass.
@@ -150,10 +111,10 @@ export function createScene(canvas,area,onStir,onRelease) {
   sky.position.z=-300;
   const cardLight=sky.material.uniforms;
   let cardHex;
-  const paint=createPaint(), {tool,blur,trace}=spatula();
+  const paint=createPaint(), tool=spatula();
   const {tube,pigment}=pigmentTube();
   scene.add(sky,sun,tool);
-  live.add(sun.clone(),tube,blur);
+  live.add(sun.clone(),tube);
 
   // Bake the slab behind the live tools. They can then refract the slab
   // through the shared transmission buffer, even though it's glass too.
@@ -256,6 +217,8 @@ export function createScene(canvas,area,onStir,onRelease) {
   }
 
   let board, slabMaterial, press, unit, width, height, size, drag;
+  const bladeLean=new THREE.Vector3(), bladeTarget=new THREE.Vector3();
+  const shaftX=Math.cos(knifeAngle), shaftY=Math.sin(knifeAngle);
   const tilt=createTilt(reduced);
   // Keep both positive-axis cut faces visible at the resting angle.
   const base=new THREE.Euler(.23,-.20,.083);
@@ -352,7 +315,9 @@ export function createScene(canvas,area,onStir,onRelease) {
   function rest() {
     parked=true;
     tool.position.copy(board.position).add(new THREE.Vector3(23*unit,-size*.35*unit,unit*35));
-    tool.rotation.z=.96;
+    bladeLean.set(0,0,0);
+    bladeTarget.set(0,0,0);
+    tool.rotation.set(knifeRoll,0,.96);
     canvas.style.cursor='';
   }
   // Intersect the orthographic pointer ray with the tilted paint plane.
@@ -378,19 +343,44 @@ export function createScene(canvas,area,onStir,onRelease) {
     placeBlade(uv.x,uv.y);
     return uv;
   }
-  function placeBlade(x,y,angle=.74) {
+  function placeBlade(x,y) {
     tool.position.set(x-.5,y-.5,0).applyMatrix4(paint.mesh.matrixWorld);
     // Orthographic projection keeps the tip at the contact point while
     // the handle clears tall banks on the raised side of the glass.
     tool.position.z=35*unit;
-    tool.rotation.z=angle;
+    if(!drag) tool.rotation.z=knifeAngle;
+  }
+  function steerBlade(e) {
+    // Learn direction from screen motion, not the UV change caused when
+    // the palette itself tilts. Ignore tiny jitter, never delay the tip.
+    const dx=e.clientX-drag.screenX, dy=drag.screenY-e.clientY;
+    const length=Math.hypot(dx,dy);
+    if(length<2.5) return;
+    drag.screenX=e.clientX;
+    drag.screenY=e.clientY;
+    const along=(shaftX*dx+shaftY*dy)/length;
+    const across=(shaftX*dy-shaftY*dx)/length;
+    // Once past the jitter threshold, angle depends on heading, not how
+    // finely the browser split a slow stroke into pointer events.
+    bladeTarget.set(0.52*across,-0.27*along,0.23*across);
+  }
+  function updateBladeLean(dt) {
+    if(!drag || parked) return;
+    if(reduced.matches) bladeLean.set(0,0,0);
+    else if(!bladeLean.equals(bladeTarget)) {
+      bladeLean.lerp(bladeTarget,1-Math.exp(-dt/.052));
+      if(bladeLean.distanceToSquared(bladeTarget)<1e-7) bladeLean.copy(bladeTarget);
+    }
+    const x=knifeRoll+bladeLean.x, y=bladeLean.y, z=knifeAngle+bladeLean.z;
+    if(tool.rotation.x!==x || tool.rotation.y!==y || tool.rotation.z!==z) tool.rotation.set(x,y,z);
   }
   canvas.onpointerdown=e=>{
     if(!e.isPrimary) return;
     const p=point(e);
-    const mode=p && paint.begin(p.x,p.y);
-    if(!mode) return;
-    drag={...paint.clampBlade(p.x,p.y),mode};
+    if(!p || !paint.canStir()) return;
+    bladeLean.set(0,0,0);
+    bladeTarget.set(0,0,0);
+    drag={...paint.clampBlade(p.x,p.y),wet:paint.touchesPaint(p.x,p.y),screenX:e.clientX,screenY:e.clientY};
     placeBlade(drag.x,drag.y);
     canvas.setPointerCapture(e.pointerId);
   };
@@ -401,28 +391,28 @@ export function createScene(canvas,area,onStir,onRelease) {
       return;
     }
     if(!canvas.hasPointerCapture(e.pointerId)) return;
+    steerBlade(e);
     const samples=e.getCoalescedEvents?.();
     const scale=paint.mesh.scale;
     let distance=0;
     for(const sample of samples?.length ? samples : [e]) {
       const p=point(sample);
       if(!p) break;
-      const {x,y,mode}=drag;
+      const {x,y}=drag;
       const dx=p.x-x, dy=p.y-y;
       // At most about one solver cell per contact. Consume every bend
       // now, without replaying input or easing behind the pointer.
       const steps=Math.ceil(Math.hypot(dx*scale.x,dy*scale.y)/size/.013);
-      const m=paint.mesh.matrixWorld.elements;
-      const angle=mode==='scrape' ? Math.atan2(m[1]*dx+m[5]*dy,m[0]*dx+m[4]*dy)+Math.PI : .74;
       for(let i=1;i<=steps;i++) {
         const u=x+dx*i/steps, v=y+dy*i/steps;
-        paint.stroke(mode,u,v,u-drag.x,v-drag.y);
-        placeBlade(u,v,angle);
-        if(!reduced.matches) trace();
+        drag.wet ||= paint.touchesPaint(u,v);
+        if(drag.wet && paint.stir(u,v,u-drag.x,v-drag.y)) {
+          distance+=Math.hypot((u-drag.x)*scale.x,(v-drag.y)*scale.y);
+        }
         drag.x=u;
         drag.y=v;
       }
-      if(mode==='stir') distance+=Math.hypot(dx*scale.x,dy*scale.y);
+      placeBlade(drag.x,drag.y);
     }
     if(distance) onStir(distance/size);
   };
@@ -456,8 +446,8 @@ export function createScene(canvas,area,onStir,onRelease) {
   resize.observe(area);
   resize.observe(canvas);
   if(card) resize.observe(card);
-  const lastPosition=new THREE.Vector3();
-  let scripted=false, released=true, last=performance.now(), lastSurface, lastAngle, wasAnimating=false;
+  const lastPosition=new THREE.Vector3(), lastRotation=new THREE.Quaternion();
+  let scripted=false, released=true, last=performance.now(), lastSurface, wasAnimating=false;
   function frame(now){
     const elapsed=now-last;
     const dt=Math.max(0,elapsed/1000);
@@ -465,7 +455,7 @@ export function createScene(canvas,area,onStir,onRelease) {
     if(!board) return requestAnimationFrame(frame);
     // Pressing the knife in a corner leans the glass down toward it;
     // lifting the knife lets the palette settle back level.
-    if(drag) {
+    if(drag?.wet) {
       tilt.aim(...knifeAim(drag.x,drag.y));
       released=false;
     } else if(!released) {
@@ -478,10 +468,11 @@ export function createScene(canvas,area,onStir,onRelease) {
     if(tip && parked) {
       tool.position.copy(tip);
       tool.position.z+=unit;
-      tool.rotation.z=.74;
+      tool.rotation.z=knifeAngle;
     }
     if(!tip && scripted && parked) rest();
     scripted=!!tip;
+    updateBladeLean(dt);
     // Edge paint can overlap the parked handle. Keep the knife above
     // the live surface even at rest while there is paint on the board.
     const parent=!parked || scripted || paint.mesh.visible ? live : scene;
@@ -490,25 +481,24 @@ export function createScene(canvas,area,onStir,onRelease) {
       dirty=true;
     }
     // Only invalidate the cached glass on a change of contact.
-    const contact=drag ? 1 : 0;
+    const contact=drag?.wet ? 1 : 0;
     if(press.value!==contact) {
       press.value=contact;
       dirty=true;
     }
     // A hovering or held knife can stay in the live scene without moving.
     // Compare the actual pose, not pointer ownership, before paying for glass.
-    const moved=!tool.position.equals(lastPosition) || tool.rotation.z!==lastAngle;
+    const moved=!tool.position.equals(lastPosition) || !tool.quaternion.equals(lastRotation);
     const moving=scripted || (!parked && moved);
     if(tilting || (moving && !dirty)) adapt(elapsed);
     else samples.length=0;
-    // The flying bead is DOM-only. Draw the tube, cut and swipe reflections
+    // The flying bead is DOM-only. Draw the tube and cut
     // through their last visible frame, then once more to clear them.
-    blur.visible=!!drag && blur.count>=4;
-    const animating=scripted || tube.visible || blur.visible;
+    const animating=scripted || tube.visible;
     const redraw=dirty || moved || animating || wasAnimating || paint.surfaceVersion!==lastSurface;
     wasAnimating=animating;
     lastPosition.copy(tool.position);
-    lastAngle=tool.rotation.z;
+    lastRotation.copy(tool.quaternion);
     lastSurface=paint.surfaceVersion;
     if(dirty) {
       renderer.setRenderTarget(still);
@@ -516,9 +506,7 @@ export function createScene(canvas,area,onStir,onRelease) {
       renderer.setRenderTarget(null);
       dirty=false;
     }
-    if(blur.visible) blur.instanceMatrix.needsUpdate=true;
     if(redraw) renderer.render(live,camera);
-    blur.count=0;
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

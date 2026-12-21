@@ -257,76 +257,6 @@ const blade = common + `
     }
 `;
 
-// Scraping contacts the glass. Each lane shares a limited bead of paint
-// over the cells in front. If the tip runs out of room (including at a
-// rounded corner), leave the excess as a sheet along the original swath.
-const scrape = layered + `
-    uniform vec2 point, delta, forward;
-
-    vec2 laneUV (vec2 front, vec2 across, float slope, float along) {
-        float shift = floor(min(along, 0.0)*slope + 0.5);
-        return (front + along*forward + shift*across + 0.5)*texelSize;
-    }
-
-    void main () {
-        if (!loadCell()) return;
-        vec2 across = vec2(-forward.y, forward.x);
-        float travel = dot(delta, forward);
-        float slope = dot(delta, across) / travel;
-        vec2 p = floor(gl_FragCoord.xy) - point;
-        float along = dot(p, forward);
-        float lane = dot(p, across) - floor(min(along, 0.0)*slope + 0.5);
-        // Convert lane and bead widths to tool units, including the
-        // perpendicular projection of a diagonal rasterized swath.
-        vec2 cell = texelSize * boardSize;
-        vec2 direction = normalize(delta * cell);
-        float pitch = abs(dot(cell*forward, direction));
-        float width = abs(lane) * dot(cell, abs(across)) * abs(dot(forward,direction));
-        float span = toolSize() / 64.0;
-        float reach = 12.0 * span / pitch;
-        if (width >= 16.0*span || along < -travel || along >= reach) return;
-
-        vec2 front = point + lane*across;
-        vec4 carried = vec4(0.0), pigment = vec4(0.0), scattering = vec4(0.0);
-        // Only the contiguous run touching the tip can feed its bead.
-        // A lane crossing the thumb hole stalls on the near bank.
-        for (float i = -1.0; i >= -travel; i--) {
-            vec2 uv = laneUV(front, across, slope, i);
-            if (fieldDistance(uv) > 0.0) {
-                if (along < i) return;
-                break;
-            }
-            carried += texture(material, uv);
-            pigment += texture(longBands, uv);
-            scattering += texture(scatterBands, uv);
-        }
-        if (carried.a <= 0.0) return;
-        float room = 0.0, share = 0.0;
-        for (float i = 0.0; i < reach; i++) {
-            vec2 uv = laneUV(front, across, slope, i);
-            if (fieldDistance(uv) > 0.0) break;
-            float capacity = max(0.0, 1.85 - texture(material, uv).a)
-                           * (1.0 - smoothstep(0.0, reach, i));
-            room += capacity;
-            if (along == i) share = capacity;
-        }
-        if (room <= 0.0) return;
-        float carry = min(1.0 - smoothstep(12.5, 16.0, width/span), room / carried.a);
-        if (along < 0.0) {
-            color *= 1.0 - carry;
-            bands *= 1.0 - carry;
-            scatter *= 1.0 - carry;
-            film *= 1.0 - carry;
-        } else if (share > 0.0) {
-            float amount = carry * share / room;
-            color += carried * amount;
-            bands += pigment * amount;
-            scatter += scattering * amount;
-            film = vec4(albedo(carried, pigment, scattering), 1.0) * min(0.25, carried.a * amount);
-        }
-    }
-`;
-
 const predict = common + `
     void main () {
         if (fieldDistance(vUv) > 0.0) { color = vec4(0.0); return; }
@@ -612,7 +542,7 @@ export class FluidCore {
         this.#motion = createField(gl, size, false);
         createQuad(gl);
         const vertex = compileShader(gl, gl.VERTEX_SHADER, baseVertexShader);
-        const shaders = { mask, deposit, blade, scrape, predict, yieldStress, limitLoad, transport, diffuse, relief, surface };
+        const shaders = { mask, deposit, blade, predict, yieldStress, limitLoad, transport, diffuse, relief, surface };
         for (const [name, source] of Object.entries(shaders)) {
             const program = this.#programs[name] = new Program(gl, vertex, source);
             program.bind();
@@ -763,21 +693,6 @@ export class FluidCore {
     #pass (program, field, dt) {
         this.#gl.uniform1f(this.#bind(program).dt, dt);
         this.#advance(field);
-    }
-
-    scrape (x, y, dx, dy) {
-        const size = this.#material.read.width;
-        const cell = ({x, y}) => [Math.floor(x*size), Math.floor(y*size)];
-        const start = cell(this.domain.clampBlade(x-dx, y-dy));
-        const end = cell(this.domain.clampBlade(x, y));
-        const delta = [end[0]-start[0], end[1]-start[1]];
-        const a = Math.abs(delta[0]) >= Math.abs(delta[1]) ? 0 : 1;
-        if (delta[a] === 0) return;
-        const u = this.#bind(this.#programs.scrape);
-        this.#gl.uniform2f(u.forward, a === 0 ? Math.sign(delta[0]) : 0, a === 1 ? Math.sign(delta[1]) : 0);
-        this.#gl.uniform2f(u.point, end[0], end[1]);
-        this.#gl.uniform2f(u.delta, delta[0], delta[1]);
-        this.#advance(this.#material);
     }
 
     stir (x, y, dx, dy, seconds = 1/60) {

@@ -206,7 +206,7 @@ function setTarget(recipe) {
   render();
 }
 const debug={inside:paint.inside,deposit:paint.add,samplePaintPixels:paint.samplePaintPixels,
-  stirAt:paint.stir,scrapeAt:paint.scrape,halve,
+  stirAt:paint.stir,halve,
   material:paint.material,snapshot:paint.snapshot,relief:paint.relief,
   events:paint.events,tilt:paint.tilt,glass:paint.glass};
 window.WETPAINT={squeeze:id=>squeeze(id),mix,currentMixHex,setTarget,state,

@@ -10,7 +10,7 @@ mkdir -- "$output"
 repo=$(git rev-parse --show-toplevel)
 files=(
   index.html gallery.html style.css gallery.css
-  app.js bottles.js daub.js engine.js gallery.js glass.js paint.js palette.js
+  app.js bottles.js daub.js engine.js gallery.js glass.js knife.js paint.js palette.js
   scene.js scenery.js target-card.js tilt.js
   manifest.webmanifest icon-180.png icon-192.png icon-512.png
   data/pigment-ks.js vendor/fluid-core.js vendor/spectral.js vendor/LICENSE-spectral.txt

@@ -36,7 +36,6 @@ type Debug = Pick<PaintScene, 'inside' | 'samplePaintPixels' | 'halve' | 'materi
   'snapshot' | 'relief' | 'events' | 'tilt' | 'glass'> & {
   deposit: PaintScene['add'];
   stirAt: PaintScene['stir'];
-  scrapeAt: PaintScene['scrape'];
 };
 
 declare global {

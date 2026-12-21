@@ -6,6 +6,7 @@ function tuning(name,fallback) {
   const value=Number(params.get(name) ?? fallback);
   return Number.isFinite(value) ? THREE.MathUtils.clamp(value,0,1) : fallback;
 }
+const prismGain=tuning('prism',1);
 
 export function glass(tint,thickness,roughness=.04,distance=40,dispersion=.4) {
   return new THREE.MeshPhysicalMaterial({
@@ -14,6 +15,118 @@ export function glass(tint,thickness,roughness=.04,distance=40,dispersion=.4) {
     clearcoat:1, clearcoatRoughness:.05,
     attenuationColor:tint, attenuationDistance:distance
   });
+}
+
+// Thin, blazed micrograting approximation in view space. The first order
+// adds wavelength/pitch to the tangential component of the reflected ray.
+// Integrate three spectral bands against the actual scene lighting. A flat
+// environment gives the same energy in every direction, hence no fringe.
+const bevelDiffraction = `
+  uniform float prismGain;
+  vec3 bevelRadiance(vec3 ray) {
+    vec3 light = vec3(0.0);
+    #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_PMREM)
+      vec3 worldRay = transformDirectionByInverseViewMatrix(ray, viewMatrix);
+      // Sample the studio's window edges without the flat face's frost blur.
+      light += textureLod(envMap, envMapRotation * worldRay, roughnessToMip(0.045)).rgb * envMapIntensity;
+    #endif
+    #if NUM_DIR_LIGHTS > 0
+      float spot = pow(max(0.0, dot(ray, directionalLights[0].direction)), 420.0);
+      light += directionalLights[0].color * spot;
+    #endif
+    return light;
+  }
+
+  vec3 firstOrder(vec3 along, vec3 normal, vec3 across, float wavelength, float pitch, vec3 zero) {
+    vec3 tangent = along + across * (wavelength/pitch);
+    float normalSq = 1.0 - dot(tangent, tangent);
+    if (normalSq <= 0.0) return zero;
+    vec3 ray = tangent + normal * sqrt(normalSq);
+    return mix(zero, bevelRadiance(ray), smoothstep(0.0, 0.10, normalSq));
+  }
+
+  vec3 diffractBevel(vec3 view, vec3 normal, vec3 across, float coverage, float pitch) {
+    float amount = coverage * prismGain;
+    if (amount < 0.002) return vec3(0.0);
+    vec3 mirror = reflect(-view, normal);
+    vec3 along = mirror - dot(mirror, normal)*normal;
+    vec3 zero = bevelRadiance(mirror);
+    vec3 first = vec3(firstOrder(along, normal, across, 630.0, pitch, zero).r,
+                     firstOrder(along, normal, across, 545.0, pitch, zero).g,
+                     firstOrder(along, normal, across, 460.0, pitch, zero).b);
+    // Transfer part of the specular reflection into the first order.
+    return amount * (first-zero);
+  }
+
+  vec3 internalRay(vec3 view, vec3 surface, vec3 wall, float ior) {
+    vec3 entered = refract(-view, surface, 1.0/ior);
+    vec3 bounced = reflect(entered, wall);
+    // Near the critical angle, fade into the returning reflection. Hard
+    // switches at this boundary alias into colored specks at phone size.
+    float cosExit = max(0.0, dot(bounced, surface));
+    float exitSq = 1.0 - ior*ior*(1.0-cosExit*cosExit);
+    vec3 exitRay = ior*(bounced-cosExit*surface) + sqrt(max(0.0, exitSq))*surface;
+    return normalize(mix(bounced, exitRay, smoothstep(0.02,0.24,exitSq)));
+  }
+
+  vec3 ribbonFilter(vec3 view, vec3 surface, vec3 wall, float coverage) {
+    float amount = prismGain*coverage;
+    if (amount < 0.002) return vec3(1.0);
+    // One internal bounce, estimated from the curvature at the bevel. The
+    // large IOR spread is art-directed, not a measured glass formulation.
+    vec3 center = bevelRadiance(internalRay(view,surface,wall,1.54));
+    vec3 spectrum = vec3(bevelRadiance(internalRay(view,surface,wall,1.38)).r, center.g,
+                         bevelRadiance(internalRay(view,surface,wall,1.74)).b);
+    vec3 contrast = (spectrum-center) / (0.28 + max(max(center.r,center.g),center.b));
+    // Let the separated return light take over part of the transmitted
+    // signal. Pure white light with no features still gives unity here.
+    float signal = max(abs(contrast.r),abs(contrast.b));
+    // Replacing some transmitted light leaves dark gaps between the colored
+    // returns, rather than adding every highlight on top of white paper.
+    float occlusion = 1.0 - 0.40*smoothstep(0.035,0.38,signal);
+    return mix(vec3(1.0),clamp(occlusion + 3.8*contrast,0.08,2.25),amount);
+  }
+`;
+
+export function knifeGlass() {
+  const mat=glass(0x82c9d2,1,.09,5.5,.3);
+  mat.customProgramCacheKey=()=>'prism-knife';
+  mat.onBeforeCompile=shader=>{
+    shader.uniforms.prismGain={value:prismGain};
+    shader.vertexShader=shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute float glassDepth, glassCross;
+        varying float vGlassDepth, vKnifeFace, vGlassCross, vKnifeX;
+        varying vec3 vKnifePlane, vKnifeSide;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vGlassDepth = glassDepth;
+        vKnifeFace = abs(normal.z);
+        vGlassCross = glassCross;
+        vKnifeX = position.x;
+        vKnifePlane = normalize(mat3(modelViewMatrix)*vec3(0.0, 0.0, 1.0));
+        vKnifeSide = normalize(mat3(modelViewMatrix)*vec3(0.0, 1.0, 0.0));`);
+    shader.fragmentShader=shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying float vGlassDepth, vKnifeFace, vGlassCross, vKnifeX;
+        varying vec3 vKnifePlane, vKnifeSide;`)
+      .replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
+        ${bevelDiffraction}`)
+      .replace('#include <transmission_fragment>', `
+        ${THREE.ShaderChunk.transmission_fragment.replace('material.thickness = thickness;',
+          'material.thickness = vGlassDepth;')}
+        float bevelFace = 1.0 - smoothstep(0.24, 0.86, vKnifeFace);
+        // Grooves follow the edge; project across them in the tangent plane.
+        vec3 across = vKnifePlane - dot(normal, vKnifePlane)*normal;
+        across /= max(length(across), 0.001);
+        // The return path bends through the rounded shoulder before exiting.
+        float wave = 0.06*sin(vKnifeX*0.39 + vGlassCross*2.2);
+        float castCurve = 0.42*vGlassCross + wave;
+        vec3 wall = normalize(normal + across * 0.26 + vKnifeSide * castCurve);
+        float shoulder = smoothstep(0.12,0.49,abs(vGlassCross)) * smoothstep(0.13,0.42,vKnifeFace);
+        totalDiffuse *= ribbonFilter(geometryViewDir, normal, wall, 0.95*shoulder);
+        totalSpecular = max(vec3(0.0), totalSpecular + diffractBevel(geometryViewDir, normal, across, 0.92*bevelFace, 1350.0));`);
+  };
+  return mat;
 }
 
 // Warp the slab and its shadow together, keeping the original coordinates
@@ -65,7 +178,9 @@ function lensMaterial(shape,environment) {
   mat.envMapIntensity=1.8;
   mat.customProgramCacheKey=()=>shape.radius ? 'panel-lens' : 'palette-lens';
   mat.onBeforeCompile=shader=>{
-    Object.assign(shader.uniforms,shape,{bend:{value:tuning('lens',.7)}});
+    Object.assign(shader.uniforms,shape,{
+      bend:{value:tuning('lens',.7)},prismGain:{value:prismGain}
+    });
     shader.vertexShader=shader.vertexShader
       .replace('#include <common>', `#include <common>
         ${wornShape}
@@ -77,6 +192,8 @@ function lensMaterial(shape,environment) {
       .replace('#include <common>', `#include <common>
         ${edgeShader(shape)}
         uniform float bend;`)
+      .replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
+        ${bevelDiffraction}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         vec3 edge = slabEdge(vLocal);
         float depthIn = -edge.z;
@@ -91,31 +208,38 @@ function lensMaterial(shape,environment) {
         // passed to r187's refract(), fading into the real extruded bevel.
         vec3 outward = mat3(viewMatrix) * mat3(modelMatrix) * vec3(edge.xy, 0.0);
         outward /= length(modelMatrix[0].xyz);
+        vec3 planeNormal = normalize(mat3(viewMatrix)*mat3(modelMatrix)*vec3(0.0, 0.0, 1.0));
+        vec3 across = cross(cross(planeNormal, outward), normal);
+        across /= max(length(across), 0.001);
+        float diffractionZone = (1.0-smoothstep(-0.46,0.38,depthIn)) * smoothstep(-${bevel},-1.82,depthIn);
+        totalSpecular = max(vec3(0.0), totalSpecular + diffractBevel(geometryViewDir, normal, across, 0.82*diffractionZone, 1750.0));
         float lens = (1.0 - smoothstep(0.0, 5.2, depthIn)) *
                      smoothstep(-${bevel}, 0.0, depthIn);
+        vec3 surfaceNormal = normal;
         vec3 lensNormal = normalize(normal + outward * lens * bend);
         normal = lensNormal;
         #include <transmission_fragment>
+        // The curved inner shoulder yields a wider reflected ribbon than
+        // the outer diffraction glint. Only the dry rim feeds this lobe.
+        float turn = smoothstep(-${bevel},3.3,depthIn);
+        float ribbon = smoothstep(-1.95,-0.7,depthIn) * (1.0-smoothstep(1.45,4.1,depthIn));
+        float roll = mix(0.19,0.60,turn) + 0.06*sin(dot(vLocal,vec2(0.14,0.23)));
+        vec3 wall = normalize(lensNormal - outward*roll);
+        totalDiffuse *= ribbonFilter(geometryViewDir, surfaceNormal, wall, 0.82*ribbon);
         // The frosted slab covers paper underneath it; only the scene's
         // uncovered backdrop needs to stay transparent to the page.
         material.transmissionAlpha = 1.0;
-        // Ink catches in the tooth of the frosted face. Offset the
-        // cyan and warm impressions slightly across the inner rim.
+        // Ink catches in the tooth of the frosted face.
         float tooth = grain * 0.06;
         totalDiffuse *= 1.0 + tooth * body;
-        vec3 inkEdge = depthIn - 1.6 + dot(edge.xy, vec2(.48,-.28)) * vec3(-1.0,0.0,1.0);
-        totalDiffuse *= 1.0 - vec3(.24,.09,.18) * exp(-inkEdge*inkEdge*3.5);
-        // Resolve the thin refracted band per channel. The native IOR
-        // spread alone is subpixel against a low-contrast sky.
-        vec3 lip = vec3(depthIn + 0.78);
-        #ifdef USE_DISPERSION
-          lip += vec3(-1.0, 0.0, 1.0) * material.dispersion * 0.24;
-        #endif
-        vec3 band = exp(-lip*lip*8.0);
+        float inkEdge = depthIn - 1.6;
+        totalDiffuse *= 1.0 - .16 * exp(-inkEdge*inkEdge*3.5);
+        float lip = depthIn + 0.78;
+        float band = exp(-lip*lip*8.0);
         vec3 key = directionalLights[0].direction;
         float facing = dot(outward, key);
         totalDiffuse *= mix(vec3(0.56,0.74,0.72), vec3(1.0), smoothstep(-1.8,0.9,depthIn));
-        totalSpecular += band * (0.15 + 0.43*facing*facing);
+        totalSpecular += vec3(band * (0.15 + 0.43*facing*facing));
         // Narrow key and counter reflection, with a darker inner thickness line.
         float rim = 1.0 - smoothstep(0.1, 1.15, abs(depthIn));
         vec3 halfKey = normalize(key + geometryViewDir);

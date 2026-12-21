@@ -148,7 +148,7 @@ cat >> "$page" <<'HTML'
   }
   function checkLoad() {
     game.squeeze('cadyellow');
-    const {material,scrapeAt} = game.debug;
+    const {material} = game.debug;
     const heights = ()=>material().filter((_,i)=>i%4===3);
     const start = totals();
     let peak = 0;
@@ -156,14 +156,9 @@ cat >> "$page" <<'HTML'
       stirAt(.46+i*.025,.45,.025,0);
       peak = Math.max(peak,...heights());
     }
-    const stirBounded = peak<=1.66;
-    for(let i=0;i<8;i++) {
-      scrapeAt(.65+i*.045,.45,.4,0);
-      peak = Math.max(peak,...heights());
-    }
     const conserved = totals().every((x,i)=>Math.abs(x-start[i])<=.001*start[i]);
     document.getElementById('clear').click();
-    return stirBounded && peak<=1.86 && conserved;
+    return peak<=1.66 && conserved;
   }
 
   // Compute the cap independently of the solver and the JS hit test.
@@ -201,7 +196,7 @@ cat >> "$page" <<'HTML'
 
   function checkHole() {
     document.getElementById('newColor').click();
-    const {deposit,material,scrapeAt}=game.debug;
+    const {deposit,material}=game.debug;
     deposit({hex:'#ff6600',x:.20,y:.13,angle:0,curl:0});
     const before=material(), start=totals();
     if(!checkMask()) return false;
@@ -211,12 +206,7 @@ cat >> "$page" <<'HTML'
     const wet=samplePaintPixels(sides).every(rgb=>rgb.some(Boolean));
     const moved=grid.some(([x,y],i)=>Math.hypot(x-.13,y-.13)<.10 &&
       Math.abs(after[4*i+3]-before[4*i+3])>.05);
-    if(!checkMask()) return false;
-    // A single long scrape must leave the disconnected near bank in place.
-    scrapeAt(.05,.13,-.27,0);
-    const scraped=material();
-    return wet && moved && checkMask() && grid.every(([x,y],i)=>
-      y<.11 || y>.15 || x<.19 || x>.31 || scraped[4*i+3]===after[4*i+3]) &&
+    return wet && moved && checkMask() &&
       totals().every((v,i)=>Math.abs(v-start[i])<=.001*start[i]);
   }
 
@@ -238,7 +228,7 @@ cat >> "$page" <<'HTML'
     delete canvas.setPointerCapture;
     delete canvas.hasPointerCapture;
     const after=material();
-    return events.mode==='stir' && events.applied>applied && checkMask() &&
+    return events.applied>applied && checkMask() &&
       grid.some(([x],i)=>x>.95 && after[4*i+3]>before[4*i+3]+.01);
   }
 
@@ -263,27 +253,30 @@ cat >> "$page" <<'HTML'
       samplePaintPixels(sides).every(rgb=>rgb.some(Boolean));
   }
 
-  function checkScrape() {
+  function checkContact() {
     document.getElementById('newColor').click();
-    game.debug.deposit({hex:'#ffffff',x:.5,y:.5});
-    const {material,scrapeAt,inside} = game.debug;
-    const height = (cells,x,y)=>cells[4*(64*y+x)+3];
-    const volume = cells=>cells.reduce((sum,v,i)=>i%4===3 ? sum+v : sum,0);
+    const {deposit,material,events}=game.debug;
+    deposit({hex:'#ffffff',x:.5,y:.5});
     const before = material();
-    scrapeAt(.65,.5,.55,0);
-    const bank = material();
-    // Clear the swath ten lanes off center and verify the first seven cells of the taper.
-    if (!height(before,32,42) || height(bank,32,42)!==0) return false;
-    let previous = Infinity;
-    for (let x=41; x<48; x++) {
-      const added = height(bank,x,32)-height(before,x,32);
-      if (!(added>0 && added<previous)) return false;
-      previous = added;
+    const applied=events.applied, progress=game.state().progress;
+    const canvas=document.getElementById('palette');
+    const {left,top,width,height}=document.getElementById('area').getBoundingClientRect();
+    const pointer=f=>({isPrimary:true,button:0,pointerId:1,clientX:left+width*f,clientY:top+height*.49});
+    canvas.setPointerCapture=()=>{};
+    canvas.hasPointerCapture=()=>true;
+    try {
+      canvas.onpointerdown(pointer(.25));
+      canvas.onpointermove(pointer(.35));
+      const dry=events.applied===applied && game.state().progress===progress &&
+        material().every((value,i)=>value===before[i]);
+      canvas.onpointermove(pointer(.57));
+      return dry && events.applied>applied &&
+        material().some((value,i)=>value!==before[i]);
+    } finally {
+      canvas.onlostpointercapture();
+      delete canvas.setPointerCapture;
+      delete canvas.hasPointerCapture;
     }
-    scrapeAt(1,1,.4,.5);
-    const after = material();
-    return Math.abs(volume(after)/volume(before)-1)<.001 &&
-      grid.every(([x,y],i)=>inside(x,y) || after[4*i+3]===0);
   }
 
   function hasScatteredDrops(canvas) {
@@ -317,7 +310,7 @@ cat >> "$page" <<'HTML'
     const assets = performance.getEntriesByType('resource').map(r=>new URL(r.name)).filter(url=>
       url.origin===location.origin && /\.(js|css)$/.test(url.pathname) &&
       !/\/vendor\/(three\/|spectral\.js$)/.test(url.pathname));
-    return !!version && ['app.js','style.css','scene.js','scenery.js','data/pigment-ks.js'].every(path=>
+    return !!version && ['app.js','style.css','scene.js','knife.js','scenery.js','data/pigment-ks.js'].every(path=>
       assets.some(url=>url.pathname===new URL(path,location.href).pathname)) &&
       assets.every(url=>url.searchParams.get('v')===version);
   }
@@ -464,7 +457,7 @@ cat >> "$page" <<'HTML'
     }));
     delete canvas.setPointerCapture;
     delete canvas.hasPointerCapture;
-    return events.mode==='stir' && fast.steps>=30 && fast.progress>.39 && fast.progress<.43 &&
+    return fast.steps>=30 && fast.progress>.39 && fast.progress<.43 &&
       [batch,slow].every(({steps,progress,cells})=>steps===fast.steps &&
         Math.abs(progress-fast.progress)<1e-6 && cells.every((value,i)=>value===fast.cells[i]));
   }
@@ -624,7 +617,7 @@ cat >> "$page" <<'HTML'
     const area = checkArea();
     const hole = checkHole();
     const reach = checkReach();
-    const scrape = checkScrape();
+    const contact = checkContact();
     const slab = game.debug.glass();
     const glass = slab && slab.roughness>=.25 && slab.roughness<=.30 &&
       slab.clearcoatRoughness<=.06 && slab.envMapIntensity===1.8 && slab.dispersion===.5;
@@ -642,7 +635,7 @@ cat >> "$page" <<'HTML'
     done = true;
     tilted &&= pressDx!==null && pressDx<-.02 && releaseDx!==null && Math.abs(releaseDx)<.002;
     const ok = swipe && armed && dock && scoops && reset && assets && card && paper && chip && rope && load && play && glass && color && marbling && blend && inertia && slice && relief && tilted &&
-      area && hole && reach && wide && drops && scrape && synced && state.mixed && !state.settling && !errors.length;
+      area && hole && reach && wide && drops && contact && synced && state.mixed && !state.settling && !errors.length;
     document.title = (ok ? 'SMOKE-OK' : 'SMOKE-FAIL') +
       ' frames=' + frames + ' color=' + (color ? 'PASS' : 'FAIL') +
       ' actual=' + actual + ' expected=' + expected +
@@ -662,7 +655,7 @@ cat >> "$page" <<'HTML'
       ' reach=' + (reach ? 'PASS' : 'FAIL') +
       ' wide=' + (wide ? 'PASS' : 'FAIL') +
       ' drops=' + (drops ? 'PASS' : 'FAIL') +
-      ' scrape=' + (scrape ? 'PASS' : 'FAIL') +
+      ' contact=' + (contact ? 'PASS' : 'FAIL') +
       ' synced=' + (synced ? 'PASS' : 'FAIL') +
       ' glass=' + (glass ? 'PASS' : 'FAIL') +
       ' dock=' + (dock ? 'PASS' : 'FAIL') +
@@ -692,4 +685,4 @@ dom=$("$CH" --headless=new --no-sandbox --enable-unsafe-swiftshader --window-siz
   --dump-dom --virtual-time-budget="${SMOKE_VTIME:-60000}" "http://127.0.0.1:$port/${page#./}")
 title=$(grep -o '<title>[^<]*</title>' <<< "$dom")
 echo "$title"
-[[ "$title" == '<title>SMOKE-OK frames='*' color=PASS '*" rope=PASS load=PASS play=PASS marbling=PASS blend=PASS inertia=PASS slice=PASS relief=PASS tilt=PASS area=PASS hole=PASS reach=PASS wide=PASS drops=PASS scrape=PASS synced=PASS glass=PASS dock=PASS scoops=PASS reset=PASS assets=PASS card=PASS paper=PASS chip=PASS swipe=PASS armed=PASS errors=0</title>" ]]
+[[ "$title" == '<title>SMOKE-OK frames='*' color=PASS '*" rope=PASS load=PASS play=PASS marbling=PASS blend=PASS inertia=PASS slice=PASS relief=PASS tilt=PASS area=PASS hole=PASS reach=PASS wide=PASS drops=PASS contact=PASS synced=PASS glass=PASS dock=PASS scoops=PASS reset=PASS assets=PASS card=PASS paper=PASS chip=PASS swipe=PASS armed=PASS errors=0</title>" ]]

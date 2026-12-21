@@ -132,36 +132,37 @@ export function createPaint() {
     settle = 0;
   }
 
-  function contact() {
+  function canStir() {
     // Only the submit reveal locks the spatula. A running mix/settle blend
     // must not swallow the player's strokes.
     if(onFinish) return false;
     return mesh.visible;
   }
 
-  const events = {received:0,applied:0,mode:null};
-  function begin(x,y) {
-    if(!contact()) return null;
-    const pixel=new Uint8Array(4);
-    if(fluid.domain.inside(x,y)) {
-      refresh();
-      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-      gl.readPixels(Math.floor(x*canvas.width),Math.floor(y*canvas.width),
-        1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+  const events = {received:0,applied:0};
+  let contactCells, contactVersion;
+  function touchesPaint(x,y) {
+    if(!canStir() || !fluid.domain.inside(x,y)) return false;
+    // While a stroke is dry, share one solver readback across all its samples.
+    refresh();
+    if(contactVersion!==surface.version) {
+      contactCells=fluid.snapshot();
+      contactVersion=surface.version;
     }
-    return pixel[3] ? 'stir' : 'scrape';
+    const i=Math.min(gridSize-1,Math.floor(x*gridSize));
+    const j=Math.min(gridSize-1,Math.floor(y*gridSize));
+    return contactCells[4*(j*gridSize+i)+3]>.008;
   }
 
-  function stroke(mode,x,y,dx,dy) {
-    if(!dx && !dy) return;
+  function stir(x,y,dx,dy) {
+    if(!dx && !dy) return false;
     events.received++;
-    if(!contact()) return;
+    if(!canStir()) return false;
     bounds.set(0,0,1,1);
-    if(mode==='scrape') fluid.scrape(x,y,dx,dy);
-    else fluid.stir(x,y,dx,dy);
+    fluid.stir(x,y,dx,dy);
     events.applied++;
-    events.mode=mode;
     dirty = true;
+    return true;
   }
 
   function mix(hex) {
@@ -205,7 +206,7 @@ export function createPaint() {
   }
 
   function halve() {
-    if(!contact()) return;
+    if(!canStir()) return;
     readSurface(pixels);
     const split = fluid.halve();
     if(!split) return;
@@ -344,13 +345,11 @@ export function createPaint() {
       (strip[4*i]+strip[4*i+1]/255)*uniforms.heightScale.value);
   }
 
-  return {mesh,add,begin,stroke,events,mix,homogenize,reset,resize,update,samplePaintPixels,halve,
+  return {mesh,add,canStir,touchesPaint,stir,events,mix,homogenize,reset,resize,update,samplePaintPixels,halve,
     offset,
     inside:(x,y)=>fluid.domain.inside(x,y),
     clampBlade:(x,y)=>fluid.domain.clampBlade(x,y),
     clampPoint:(x,y)=>fluid.domain.clampPoint(x,y),
-    stir:(x,y,dx,dy)=>stroke('stir',x,y,dx,dy),
-    scrape:(x,y,dx,dy)=>stroke('scrape',x,y,dx,dy),
     relief, material:()=>mesh.visible ? fluid.snapshot() : null,
     snapshot:()=>mesh.visible ? {fields:fluid.save(),bounds:bounds.clone(),width:fluid.domain.w,height:fluid.domain.h,
       color:final.toArray(),remaining,settle,span} : null,

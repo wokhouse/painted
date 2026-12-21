@@ -4,7 +4,7 @@ import type { Hex } from './vendor/spectral.js';
 
 type Point = { x: number; y: number };
 type Drop = Point & { hex: Hex; id?: PaintId; angle?: number; curl?: number };
-type Stroke = (x: number, y: number, dx: number, dy: number) => void;
+type Stroke = (x: number, y: number, dx: number, dy: number) => boolean;
 type Quaternion = [number, number, number, number];
 type Snapshot = {
   fields: Record<'material' | 'bands' | 'scatter' | 'skin', Float32Array>;
@@ -33,10 +33,9 @@ export interface PaintScene {
   inside(x: number, y: number): boolean;
   samplePaintPixels(points?: [number, number][]): [number, number, number][];
   stir: Stroke;
-  scrape: Stroke;
   material(): Float32Array | null;
   relief(): Float32Array;
-  events: { received: number; applied: number; mode: 'stir' | 'scrape' | null };
+  events: { received: number; applied: number };
   tilt(...args: [] | [number, number]): Point & {
     z: number; uiRotation: Quaternion; floatingRotation: Quaternion;
   };

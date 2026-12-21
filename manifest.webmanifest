@@ -1,6 +1,6 @@
 {
-  "name": "wet paint",
-  "short_name": "wet paint",
+  "name": "painted",
+  "short_name": "painted",
   "description": "mix real pigments on glass",
   "start_url": "./index.html",
   "scope": "./",

@@ -1,9 +1,9 @@
 # Paint data and licence
 
-Wet Paint uses Kimera acrylic reflectance measurements by **miciwan**,
+Painted uses Kimera acrylic reflectance measurements by **miciwan**,
 from [PaintMixing](https://github.com/miciwan/PaintMixing/tree/d14a2d10f72c78f8338e2bb5a34773affb377796),
 revision `d14a2d10f72c78f8338e2bb5a34773affb377796`.
-The measurements and Wet Paint’s adaptations of them use
+The measurements and Painted’s adaptations of them use
 [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
 Keep this credit, the source, the licence link and a record of changes when you share the data.
 The MIT licence for game code does not replace the data licence.
@@ -23,7 +23,7 @@ The source distribution includes byte-for-byte copies in `data/kimera/`.
 - [Upstream README](https://raw.githubusercontent.com/miciwan/PaintMixing/d14a2d10f72c78f8338e2bb5a34773affb377796/README.md), licence and methods, for reference:
   `0b514335a6accbcd984e779d295867756d1b5b195466628b087c23aa37e44e58`
 
-## How Wet Paint adapts the measurements
+## How Painted adapts the measurements
 
 `tools/kimera.mjs` checks both JSON digests. It averages three readings per patch
 and converts percentages to fractions. Each reading has 170 samples from
@@ -47,7 +47,7 @@ Independent weighed mixtures would be needed to measure prediction error.
 
 The IDs keep the game API stable. They are aliases, not claims about a paint’s
 chemical composition. Each recipe gives parts by mass, using the source names.
-Wet Paint divides both coefficient sums by the total mass so each daub adds one drop.
+Painted divides both coefficient sums by the total mass so each daub adds one drop.
 
 | ID | In the game | Kimera recipe |
 | --- | --- | --- |

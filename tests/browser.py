@@ -17,7 +17,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
-from PIL import Image, ImageColor
+from PIL import Image, ImageChops, ImageColor
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -346,6 +346,94 @@ def layout(page, shots, width, height, min_width, min_height):
         assert x >= 0 and y >= 0 and x+w <= width and y+h <= height, (name, key, boxes[key])
 
 
+def knife_contact(page, shots, touch):
+    page.click('#newColor')
+    page.evaluate("WETPAINT.squeeze('cadyellow')")
+    box = page.locator('#area').bounding_box()
+    y = round(box['y']+.49*box['height'])
+    def x(fraction):
+        return round(box['x']+fraction*box['width'])
+
+    sampler = '''() => [WETPAINT.debug.events.applied, WETPAINT.state().progress,
+                          Array.from(WETPAINT.debug.material())]'''
+    before = page.evaluate(sampler)
+    if touch:
+        cdp = page.context.new_cdp_session(page)
+        def drag(event, at=None):
+            points = [] if at is None else [{'x':x(at), 'y':y}]
+            cdp.send('Input.dispatchTouchEvent', {'type':event, 'touchPoints':points})
+        drag('touchStart', .22)
+        drag('touchMove', .32)
+        assert page.evaluate(sampler) == before, 'dry touch moved the paint'
+        drag('touchMove', .57)
+        drag('touchEnd')
+        cdp.detach()
+    else:
+        page.mouse.move(x(.22), y)
+        page.mouse.down()
+        page.mouse.move(x(.32), y, steps=4)
+        assert page.evaluate(sampler) == before, 'dry drag moved the paint'
+        page.mouse.move(x(.57), y, steps=10)
+        if shots:
+            screenshot(page, shots, 'glass-knife-contact')
+        page.mouse.up()
+
+    applied, progress, material = page.evaluate(sampler)
+    assert applied > before[0] and progress > before[1] and material != before[2]
+    page.click('#newColor')
+    print(f"{'touch' if touch else 'mouse'}: dry start is inert; the same drag stirs once it reaches paint")
+
+
+def knife_direction(page, shots):
+    page.evaluate("WETPAINT.squeeze('cadyellow')")
+    box = page.locator('#area').bounding_box()
+    x, y = round(box['x']+.31*box['width']), round(box['y']+.72*box['height'])
+    frames = '''async () => { for (let i=0; i<16; i++) await new Promise(requestAnimationFrame); }'''
+    start = page.evaluate('WETPAINT.debug.events.applied')
+
+    def approach(side, name):
+        page.mouse.move(x+side*24, y)
+        page.mouse.down()
+        # Fine pointer packets should build the same lean as a quick swipe.
+        page.mouse.move(x,y,steps=24)
+        page.evaluate(frames)
+        raw = page.screenshot()
+        page.mouse.up()
+        page.evaluate(frames)
+        if shots:
+            (shots/f'knife-{name}.png').write_bytes(raw)
+        return Image.open(io.BytesIO(raw)).convert('RGB')
+
+    right = approach(-1,'right')
+    left = approach(1,'left')
+    assert page.evaluate('WETPAINT.debug.events.applied') == start, 'the dry fixture disturbed paint'
+    # Both frames end at the same tip before release. No paint or slab
+    # moved; the difference comes from the active knife's rotation.
+    region = (x-16,y-210,x+215,y+16)
+    delta = ImageChops.difference(right.crop(region),left.crop(region))
+    changed = sum(isinstance(p, tuple) and max(p)>8 for p in delta.get_flattened_data())
+    assert changed > 100, f'knife pose did not follow direction: {changed} pixels changed'
+    chroma = sum(isinstance(a, tuple) and isinstance(b, tuple) and
+                 abs((a[0]-a[2])-(b[0]-b[2]))>20
+                 for a,b in zip(right.crop(region).get_flattened_data(),
+                                left.crop(region).get_flattened_data(),strict=True))
+    assert chroma > 3300, f'slow drag did not shift enough red–blue contrast: {chroma} pixels'
+    away = ImageChops.difference(right.crop((0,y+20,right.width,right.height)),
+                                 left.crop((0,y+20,left.width,left.height)))
+    assert away.getbbox() is None, 'stroke direction altered something below the knife'
+
+    page.emulate_media(reduced_motion='reduce')
+    try:
+        a = approach(-1,'reduced-right')
+        b = approach(1,'reduced-left')
+        assert ImageChops.difference(a,b).getbbox() is None, 'reduced motion should keep the knife angle fixed'
+    finally:
+        page.emulate_media(reduced_motion='no-preference')
+    assert not page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches"), 'reduced motion leaked into later checks'
+    page.click('#newColor')
+    print(f'opposite slow strokes at the same tip: {chroma} pixels changed red–blue contrast; reduced motion stayed fixed')
+
+
 def run(browser, shots, touch):
     viewport = {'width': 390, 'height': 844} if touch else {'width': 1200, 'height': 800}
     page = browser.new_page(is_mobile=touch, has_touch=touch, device_scale_factor=1, viewport=viewport)
@@ -363,9 +451,13 @@ def run(browser, shots, touch):
             layout(page, shots, 1200, 800, 850, 450)
         first_drop(page, touch)
         if touch:
+            if browser.browser_type.name == 'chromium':
+                knife_contact(page, shots, True)
             round_trip(page)
             check_chip(page, shots)
         else:
+            knife_contact(page, shots, False)
+            knife_direction(page, shots)
             check_preview(page)
             undo_preserves_blend(page)
             undo_after_resize(page)
