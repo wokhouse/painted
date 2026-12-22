@@ -1,4 +1,5 @@
-import { PAINT_BY_ID, hexOf, paintColor, deOfColors, scoreFor, tierFor, makeTarget } from './engine.js';
+import { PAINT_BY_ID, hexOf, makeTarget } from './engine.js';
+import { dailyAt, dailyResult, judge } from './daily.js';
 import { bottles } from './bottles.js';
 import { createScene } from './scene.js';
 import { colorCard } from './target-card.js';
@@ -25,6 +26,7 @@ const button = id=>element(id,HTMLButtonElement);
 const info = element('info',HTMLDialogElement);
 const judgment = element('judgment',HTMLDialogElement);
 
+const main = required(document.querySelector('main'),'main');
 const meta = {round:1,best:0};
 try {
   /** @type {unknown} */
@@ -58,6 +60,8 @@ let pile = new Map();
 let scoops = new Map();
 /** @type {Undo[]} */
 const history = [];
+/** @type {{day:string, free:{target:RoundTarget, mix:Undo, history:Undo[]}} | null} */
+let daily = null;
 const paint = createScene(element('palette',HTMLCanvasElement),$('area'),distance=>{
   if(!used || mixed || result) return;
   progress += distance;
@@ -87,17 +91,23 @@ function state() {
     settling:paint.settling, canUndo:!!history.length, result
   });
 }
-function snapshot() {
+function capture() {
   // One tube at a time. Commit just the unsqueezed tail before saving
   // the actual field for undo, cutting, or mixing.
   paint.finishSqueeze();
-  history.push({pile:new Map(pile),scoops:new Map(scoops),used,drops,mixed,progress,armed,
-    cells:paint.snapshot()});
+  return {pile:new Map(pile),scoops:new Map(scoops),used,drops,mixed,progress,armed,
+    cells:paint.snapshot()};
+}
+function snapshot() {
+  history.push(capture());
 }
 function undo() {
-  if(result) return;
+  if(main.inert || result) return;
   const previous=history.pop();
-  if(!previous) return;
+  if(previous) restore(previous);
+}
+/** @param {Undo} previous */
+function restore(previous) {
   ({pile,scoops,used,drops,mixed,progress,armed}=previous);
   paint.finishSqueeze(false);
   paint.reset(previous.cells);
@@ -105,7 +115,7 @@ function undo() {
 }
 /** @param {PaintId} id @param {HTMLButtonElement} [button] */
 function squeeze(id,button) {
-  if(result || !Object.hasOwn(PAINT_BY_ID,id)) return;
+  if(main.inert || result || !Object.hasOwn(PAINT_BY_ID,id)) return;
   snapshot();
   used++;
   drops++;
@@ -162,29 +172,42 @@ function resetPalette() {
   paint.reset();
   render();
 }
-function submit() {
-  if(!used || result) return;
+async function submit() {
+  if(main.inert || !used || result) return;
   paint.finishSqueeze();
-  mix();
   const hex=required(currentMixHex(),'mix');
-  const delta=deOfColors(paintColor(target.hex),paintColor(hex));
-  const score=scoreFor(delta);
-  result={score,delta,hex,tier:tierFor(score)};
-  // A finished stir already settled the field to this colour; go straight to
-  // the judgment sheet instead of replaying the fold.
-  if(paint.settled) showResult(); else paint.homogenize(hex,showResult);
-  meta.best=Math.max(meta.best,score);
-  save();
+  let scored;
+  if(daily) {
+    main.inert=true;
+    try {
+      scored=required(await dailyResult(daily.day,target.hex,hex),'Daily score');
+    } catch {
+      dailyError('Could not save or verify your Daily score. Your mix is still here.',button('submit'));
+      return;
+    } finally {
+      main.inert=false;
+    }
+  } else {
+    scored=judge(target.hex,hex);
+    meta.best=Math.max(meta.best,scored.score);
+    save();
+  }
+  // A competing tab may have claimed this day with a different mix.
+  const replay=scored.hex!==hex;
+  if(!replay) mix();
+  result=scored;
   render();
+  if(replay || paint.settled) showResult(); else paint.homogenize(hex,showResult);
 }
 function next() {
   result=null;
+  if(daily) return leaveDaily();
   meta.round++;
   save();
   newColor();
 }
 function newColor() {
-  if(result) return;
+  if(daily || result) return;
   target=pickTarget(target);
   history.length=0;
   resetPalette();
@@ -197,6 +220,7 @@ function isPart(pair) {
 }
 /** @param {Recipe | Masses} recipe */
 function setTarget(recipe) {
+  if(daily) return;
   /** @type {unknown[]} */
   const parts=Array.isArray(recipe)?Array.from(recipe):Object.entries(recipe);
   if(!parts.every(isPart)) return;
@@ -220,21 +244,15 @@ function swatch(id,hex) {
   el.setAttribute('aria-label',hex);
   required(el.nextElementSibling,'swatch label').textContent=hex;
 }
-/** @param {string} name */
-function swatchCode(name) {
-  let h = 7;
-  for (const ch of name) h = (h * 33 + (ch.codePointAt(0) ?? 0)) >>> 0;
-  return 'WP ' + (1000 + h % 9000);
-}
 function render() {
   $('hint').hidden=used>0;
   $('round').textContent=String(meta.round);
   renderBest();
-  $('targetLabel').textContent=target.name || 'Target';
-  $('targetCode').textContent=target.name ? swatchCode(target.name) : '';
-  colorCard($('targetCard'),target.hex);
+  colorCard($('targetCard'),target.hex,daily?.day);
   paint.tintCard(target.hex);
-  button('newColor').disabled=!!result;
+  button('newColor').disabled=!!daily||!!result;
+  button('newColor').hidden=!!daily;
+  button('mode').disabled=!!result;
   renderDock();
   button('undo').disabled=!!result||!history.length;
   for(const id of ['halve','clear','submit']) button(id).disabled=!!result||!used;
@@ -271,6 +289,12 @@ function showResult() {
     item.append(chip,mass+' × '+PAINT_BY_ID[id].name);
     return item;
   }));
+  $('resultDay').hidden=!daily;
+  $('resultDay').textContent=daily ? 'Daily · '+daily.day+' UTC' : '';
+  $('share').hidden=!daily;
+  $('shareText').hidden=true;
+  $('shareValue').hidden=true;
+  $('next').textContent=daily ? 'Free Play' : 'Next round';
   judgment.showModal();
   judgment.scrollTop=0;
 }
@@ -282,6 +306,96 @@ function keyboardActivation(control,event) {
 function focusPigment() {
   dock.find(item=>!item.button.disabled)?.button.focus({preventScroll:true});
 }
+const mode=button('mode');
+const modeIcon=$('modeIcon').querySelector('use'), modeLabel=$('modeLabel');
+function renderMode() {
+  modeIcon?.setAttribute('href',daily ? '#mode-calendar' : '#mode-infinity');
+  modeLabel.textContent=daily ? 'Daily' : 'Free Play';
+  mode.title=daily ? 'Switch to Free Play' : 'Switch to Daily';
+  $('freeStats').hidden=!!daily;
+  button('resetBest').hidden=!!daily;
+  const url=new URL(location.href);
+  url.searchParams.set('mode',daily ? 'daily' : 'free-play');
+  if(url.href!==location.href) window.history.replaceState(window.history.state,'',url);
+}
+function leaveDaily() {
+  if(!daily) return;
+  const {free}=daily;
+  daily=null;
+  target=free.target;
+  history.length=0;
+  history.push(...free.history);
+  renderMode();
+  restore(free.mix);
+}
+/** @param {string} message @param {HTMLButtonElement} control */
+function dailyError(message,control) {
+  const dialog=element('dailyError',HTMLDialogElement);
+  $('dailyMessage').textContent=message;
+  dialog.addEventListener('close',()=>control.focus({preventScroll:true}),{once:true});
+  dialog.showModal();
+}
+async function enterDaily() {
+  // Do not consult the clock again during this visit, even on submit.
+  const selection=dailyAt(Date.now());
+  if(!selection) {
+    renderMode();
+    dailyError('Daily starts on 2026-12-21 UTC. Check your device clock.',mode);
+    return;
+  }
+  main.inert=true;
+  try {
+    result=await dailyResult(selection.day,selection.target.hex);
+  } catch {
+    renderMode();
+    dailyError('Daily needs browser storage to check your score. Free Play is still available.',mode);
+    return;
+  } finally {
+    main.inert=false;
+  }
+  daily={day:selection.day,free:{target,mix:capture(),history:history.splice(0)}};
+  target=selection.target;
+  renderMode();
+  resetPalette();
+  if(result) showResult();
+}
+mode.addEventListener('click',async event=>{
+  const keyboard=keyboardActivation(mode,event);
+  if(main.inert || result) return;
+  if(daily) leaveDaily();
+  else await enterDaily();
+  if(keyboard && !document.querySelector('dialog[open]')) focusPigment();
+});
+const shareButton=button('share');
+const shareValue=element('shareValue',HTMLTextAreaElement);
+shareButton.onclick=async ()=>{
+  if(!daily || !result) return;
+  const current=result;
+  const [year,month,date]=daily.day.split('-');
+  const text=`I painted ${result.score}/100 on ${Number(month)}/${Number(date)}/${year}!\nhttps://painted.fungj.net/?mode=daily`;
+  let copied=false;
+  if(navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied=true;
+    } catch {} // Preview HTTP and browsers denying clipboard writes need a fallback.
+  }
+  if(result!==current) return;
+  if(!copied) {
+    // This field lives inside the dialog; an outside field cannot take focus.
+    shareValue.value=text;
+    shareValue.hidden=false;
+    shareValue.focus();
+    shareValue.select();
+    try { copied=document.execCommand('copy'); } catch {}
+  }
+  if(copied) {
+    if(document.activeElement===shareValue) shareButton.focus({preventScroll:true});
+    shareValue.hidden=true;
+  }
+  $('shareText').textContent=copied ? 'Score copied' : 'Select and copy your score.';
+  $('shareText').hidden=false;
+};
 for(const [id,action] of Object.entries({halve,undo,clear,submit,newColor})) {
   const control=button(id);
   control.onclick=event=>{
@@ -312,3 +426,4 @@ document.addEventListener('keydown',e=>{
   }
 });
 render();
+if(new URLSearchParams(location.search).get('mode')==='daily') void enterDaily();

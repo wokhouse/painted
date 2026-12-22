@@ -26,6 +26,7 @@ jobs:
       - run: npm run typecheck
       - run: node --test tests/*.test.mjs
       - run: node tools/paint-data.mjs --check
+      - run: node tools/daily-deck.mjs --check
       - run: node tools/release.mjs --check
       - name: Check the module graph in the Pages package
         run: |

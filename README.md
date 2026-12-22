@@ -6,10 +6,25 @@ Match the color on the card. Tap a pigment to add paint. Drag the knife
 through the paint to mix it.
 Halve keeps the color but makes the next drop count for more.
 
-Submit shows your score and the target recipe. The game has 351 original
-paint chips. Each target has a recipe you can make with whole drops.
-New color skips a target without changing
-your score or advancing the round.
+Submit shows your score and the target recipe. In **Free Play**, New color
+skips a target without changing your score or advancing the round. There
+are 351 original chips. You can make each one with whole drops.
+
+The button in the center of the header shows your current mode. Tap it
+to switch between **Free Play** and **Daily**. Refreshing keeps your mode.
+
+**Daily** gives everyone the same color for each UTC date. Your device
+clock picks the date when you open Daily. The color changes at midnight UTC,
+but an open challenge keeps its date until you submit or leave. Switch to
+Free Play and back for the new day. Free Play keeps its own round, best and
+palette. Leaving Daily or reloading clears unsubmitted paint.
+
+You can clear and undo until you submit. Only the first Daily score counts
+in this browser on this site. Open Daily again to see it. Copy score shares
+the date, score and a link to play Daily, without the color or recipe.
+There’s no account or server check: clearing site
+data or using another browser resets the limit. Changing the clock changes
+which day you open.
 
 ## Run locally
 

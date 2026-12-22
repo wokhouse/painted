@@ -319,11 +319,10 @@ cat >> "$page" <<'HTML'
     const element = document.getElementById('targetCard');
     const card = element.getBoundingClientRect();
     const area = document.getElementById('area').getBoundingClientRect();
-    const inside = rect=>rect.left>=card.left && rect.right<=card.right &&
-      rect.top>=card.top && rect.bottom<=card.bottom;
     return Math.abs(card.width-card.height)<1 && parseFloat(getComputedStyle(element).borderRadius)>=8 &&
       Math.abs((card.left+card.right-area.left-area.right)/2)<1 && card.top<area.top && card.bottom>area.top &&
-      ['targetLabel','targetCode'].every(id=>inside(document.getElementById(id).getBoundingClientRect()));
+      !element.textContent.trim() &&
+      element.getAttribute('aria-label')==='Free Play target color';
   }
 
   function checkDockSpacing(buttons) {
@@ -508,9 +507,8 @@ cat >> "$page" <<'HTML'
       game.setTarget([[id,1]]);
       const hex = game.state().target.hex;
       const [r,g,b] = hex.slice(1).match(/../g).map(channel=>parseInt(channel,16));
-      const ink = id==='ivoryblack' ? 'rgb(255, 255, 255)' : 'rgb(0, 0, 0)';
-      if(getComputedStyle(card).backgroundColor!==`rgb(${r}, ${g}, ${b})` ||
-          !['targetLabel','targetCode'].every(id=>getComputedStyle(document.getElementById(id)).color===ink)) return false;
+      const style=getComputedStyle(card);
+      if(style.backgroundColor!==`rgb(${r}, ${g}, ${b})`) return false;
       await new Promise(resolve=>requestAnimationFrame(()=>{
         const rect = card.getBoundingClientRect();
         const x = Math.floor((rect.left+rect.width/2)*canvas.width/innerWidth);

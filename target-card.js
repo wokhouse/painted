@@ -1,7 +1,4 @@
-import { paintColor } from './engine.js';
-
-export function colorCard(card,hex) {
-  const luminance=paintColor(hex).luminance+.05;
+export function colorCard(card,hex,day=null) {
   card.style.backgroundColor=hex;
-  card.style.color=luminance/.05>=1.05/luminance ? '#000' : '#fff';
+  card.setAttribute('aria-label',day ? `Daily target color, ${day} UTC` : 'Free Play target color');
 }

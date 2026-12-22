@@ -144,7 +144,10 @@ def round_trip(page):
     page.locator('#hint').wait_for()
     target = state(page)['target']
     assert target['hex'] != previous['hex'] and target['name'] != previous['name']
-    assert page.locator('#targetLabel').inner_text() == target['name']
+    card = page.locator('#targetCard')
+    check_target_card(page, 'Free Play target color')
+    bg = card.evaluate('card=>getComputedStyle(card).backgroundColor')
+    assert bg == 'rgb({}, {}, {})'.format(*ImageColor.getrgb(target['hex'])), bg
     check_meta(page, 2, 90)
     check_mix(page, {})
 
@@ -340,7 +343,7 @@ def layout(page, shots, width, height, min_width, min_height):
         assert abs(w-h) < 1, name
     assert abs(size-card_height) < 1 and abs(x+size/2-left-w/2) < 1, name
     assert 0 <= y < top < y+size < top+h and 0 <= x < x+size <= width, name
-    assert len(boxes) == 20, boxes  # help, five controls, fourteen pigments
+    assert len(boxes) == 21, boxes  # mode, help, five controls, fourteen pigments
     for key, (x, y, w, h) in boxes.items():
         assert min(w, h) >= 44, (name, key, boxes[key])
         assert x >= 0 and y >= 0 and x+w <= width and y+h <= height, (name, key, boxes[key])
@@ -586,6 +589,59 @@ def knife_direction(page, shots):
     print(f'opposite slow strokes at the same tip: {chroma} pixels changed red–blue contrast; reduced motion stayed fixed')
 
 
+def knife_direction_without_slab_motion(browser, viewport, shots, errors):
+    page = browser.new_page(viewport=viewport)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('console', lambda msg: errors.append(msg.text) if msg.type == 'error' else None)
+    try:
+        def pin_slab(route):
+            response = route.fetch()
+            source = response.text()
+            assert source.count('const limit=7*Math.PI/180;') == 1
+            route.fulfill(response=response, body=source.replace('const limit=7*Math.PI/180;', 'const limit=0;'))
+
+        # Isolate the knife's optics from the independently tested board
+        # spring. Otherwise its settling pose depends on the approach too.
+        page.route('**/tilt.js*',pin_slab)
+        page.goto(URL)
+        page.wait_for_function('!!window.WETPAINT')
+        knife_direction(page,shots)
+    finally:
+        page.close()
+
+
+def empty_palette_press(page, touch):
+    box = page.locator('#area').bounding_box()
+    x = round(box['x']+.69*box['width'])
+    y = round(box['y']+.37*box['height'])
+    start = page.evaluate('WETPAINT.debug.events.applied')
+    cdp = page.context.new_cdp_session(page) if touch else None
+    if not touch:
+        page.mouse.move(x,y)
+    base = page.evaluate('WETPAINT.debug.tilt()')
+    if cdp is not None:
+        cdp.send('Input.dispatchTouchEvent', {'type':'touchStart','touchPoints':[{'x':x,'y':y}]})
+    else:
+        page.mouse.down()
+    try:
+        page.wait_for_function('base => WETPAINT.debug.tilt().y > base.y+.009', arg=base, timeout=5_000)
+        assert page.evaluate('WETPAINT.debug.events.applied') == start
+        assert state(page)['progress'] == 0
+        assert page.evaluate('WETPAINT.debug.snapshot() === null')
+    finally:
+        if cdp is not None:
+            cdp.send('Input.dispatchTouchEvent', {'type':'touchEnd','touchPoints':[]})
+            cdp.detach()
+        else:
+            page.mouse.up()
+    page.wait_for_function('base => Math.abs(WETPAINT.debug.tilt().y-base.y)<.001 && Math.abs(WETPAINT.debug.tilt().x-base.x)<.001', arg=base)
+    hint = page.locator('#hint')
+    assert hint.is_visible() and hint.locator('strong').inner_text() == 'Mix this color'
+    assert hint.locator('svg').count() == 0
+    assert hint.locator('[aria-hidden="true"]').inner_text() == '↑'
+    print(f"{'touch' if touch else 'mouse'}: empty palette leans on press and returns without mixing")
+
+
 def run(browser, shots, touch):
     viewport = {'width': 390, 'height': 844} if touch else {'width': 1200, 'height': 800}
     page = browser.new_page(is_mobile=touch, has_touch=touch, device_scale_factor=1, viewport=viewport)
@@ -601,6 +657,8 @@ def run(browser, shots, touch):
                 layout(page, shots, *dims)
         else:
             layout(page, shots, 1200, 800, 850, 450)
+        if not touch or browser.browser_type.name == 'chromium':
+            empty_palette_press(page, touch)
         first_drop(page, touch)
         if touch:
             if browser.browser_type.name == 'chromium':
@@ -613,7 +671,7 @@ def run(browser, shots, touch):
             blade_footprint(page, shots, False)
             blade_sweep_and_pickup_batch(page)
             knife_picks_up_paint(page, shots)
-            knife_direction(page, shots)
+            knife_direction_without_slab_motion(browser, viewport, shots, errors)
             check_preview(page)
             undo_preserves_blend(page)
             undo_after_resize(page)
@@ -621,6 +679,275 @@ def run(browser, shots, touch):
     finally:
         page.close()
         assert not errors, errors
+
+
+def check_daily_copy(page):
+    share = page.locator('#share')
+    expected = 'I painted 100/100 on 12/22/2026!\nhttps://painted.fungj.net/?mode=daily'
+    page.evaluate('''() => {
+      Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true});
+      document.execCommand = command => {
+        const field = document.querySelector('#shareValue:not([hidden])');
+        if (command !== 'copy' || !(field instanceof HTMLTextAreaElement)) return false;
+        window.fallbackCopy = field.value.slice(field.selectionStart,field.selectionEnd);
+        return true;
+      };
+    }''')
+    share.click()
+    observed = page.evaluate('''() => ({copy:window.fallbackCopy, status:document.querySelector('#shareText').textContent,
+      value:document.querySelector('#shareValue').value, focused:document.activeElement.id})''')
+    assert observed.get('copy') == expected, f'no clipboard fallback copied the Daily score: {observed}'
+    assert page.locator('#shareText').inner_text() == 'Score copied'
+    assert page.locator('#shareValue').is_hidden()
+    page.evaluate('''() => {
+      Object.defineProperty(navigator,'clipboard',{value:{
+        writeText:()=>Promise.reject(new DOMException('Denied','NotAllowedError'))},configurable:true});
+      document.execCommand = () => false;
+    }''')
+    share.click()
+    field = page.locator('#shareValue')
+    field.wait_for()
+    assert field.input_value() == expected
+    assert page.locator('#shareText').inner_text() == 'Select and copy your score.'
+    assert field.evaluate('el => el === document.activeElement && el.selectionStart === 0 && el.selectionEnd === el.value.length')
+
+
+def check_target_card(page, accessible):
+    card = page.locator('#targetCard')
+    assert card.get_attribute('aria-label') == accessible
+    assert not card.inner_text().strip(), 'target chip shows text'
+
+
+def check_mode_button(page, label, icon):
+    mode = page.get_by_role('button', name=label, exact=True)
+    mark = mode.locator('[aria-hidden="true"]')
+    use = mark.locator('use')
+    assert mark.is_visible() and use.get_attribute('href') == f'#mode-{icon}'
+    assert use.evaluate('el => el.getBBox().width > 0 && el.getBBox().height > 0')
+    assert mode.evaluate('''button => {
+      const css = getComputedStyle(button);
+      const narrow = innerWidth <= 340;
+      return parseFloat(css.fontSize) >= (narrow ? 13 : 15) &&
+        parseFloat(css.paddingLeft) >= (narrow ? 10 : 14) &&
+        parseFloat(css.paddingRight) === parseFloat(css.paddingLeft) &&
+        button.getBoundingClientRect().height >= 48 && css.backgroundColor !== 'rgba(0, 0, 0, 0)';
+    }'''), 'the mode button needs a larger label, padded sides and a visible background'
+    layout = mode.evaluate('''button => {
+      const header = button.closest('header');
+      const {left,right} = button.getBoundingClientRect();
+      const bounds = header.getBoundingClientRect();
+      const stats = header.querySelector('.stats');
+      const neighbor = stats.hidden ? header.querySelector('#help') : stats;
+      return {width: innerWidth, center: (left+right-bounds.left-bounds.right)/2,
+        logoGap: left-header.querySelector('h1').getBoundingClientRect().right,
+        toolGap: neighbor.getBoundingClientRect().left-right,
+        room: bounds.right-header.querySelector('.header-tools').getBoundingClientRect().right};
+    }''')
+    assert abs(layout['center']) < .5 and min(layout['logoGap'],layout['toolGap'],layout['room']+1) >= 0, layout
+
+
+def check_daily_mode_navigation(browser):
+    page = browser.new_page(viewport={'width': 320, 'height': 568})
+    try:
+        page.add_init_script('localStorage.setItem("wetpaint.v1", JSON.stringify({round: 100, best:100}))')
+        page.clock.set_fixed_time('2026-12-21T23:59:59Z')
+        page.goto(URL+'?build=fixture#game')
+        page.wait_for_function('!!window.WETPAINT')
+        assert page.get_by_role('button', name='Free Play', exact=True).is_visible(), 'the button must show the current mode'
+        check_mode_button(page, 'Free Play', 'infinity')
+        page.click('#mode')
+        page.wait_for_url(URL+'?build=fixture&mode=daily#game')
+        check_mode_button(page, 'Daily', 'calendar')
+        page.reload()
+        page.get_by_role('img', name='Daily target color, 2026-12-21 UTC', exact=True).wait_for()
+        check_mode_button(page, 'Daily', 'calendar')
+
+        page.click('#mode')
+        page.wait_for_url(URL+'?build=fixture&mode=free-play#game')
+        check_mode_button(page, 'Free Play', 'infinity')
+        page.reload()
+        page.wait_for_function('!!window.WETPAINT')
+        check_target_card(page, 'Free Play target color')
+        check_mode_button(page, 'Free Play', 'infinity')
+        for width in (341, 361, 375, 390, 401, 449, 1200):
+            page.set_viewport_size({'width': width, 'height': 800})
+            check_mode_button(page, 'Free Play', 'infinity')
+    finally:
+        page.close()
+    invalid = browser.new_page()
+    try:
+        invalid.clock.set_fixed_time('2026-12-20T23:59:59Z')
+        invalid.goto(URL+'?build=fixture&mode=daily#game')
+        invalid.locator('#dailyError[open]').wait_for()
+        assert invalid.url == URL+'?build=fixture&mode=free-play#game'
+        invalid.locator('#dailyError button').click()
+        check_target_card(invalid, 'Free Play target color')
+    finally:
+        invalid.close()
+    print('mode button shows the active mode; both modes survive reload from the URL')
+
+
+def check_daily(browser, shots):
+    check_daily_mode_navigation(browser)
+    context = browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True,
+                                  timezone_id='America/Los_Angeles')
+    errors = []
+    context.on('page', lambda tab: tab.on('pageerror', lambda e: errors.append(str(e))))
+    context.on('console', lambda msg: errors.append(msg.text) if msg.type == 'error' else None)
+    page = context.new_page()
+    page.add_init_script('''(() => {
+      const open = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function(...args) {
+        if(document.documentElement.hasAttribute('data-test-deny-storage')) throw Error('denied');
+        return open.apply(this,args);
+      };
+    })()''')
+    page.clock.set_fixed_time('2026-12-21T23:59:59Z')
+    page.goto(URL)
+    page.wait_for_function('!!window.WETPAINT')
+    # Competing transactions can only claim once. A malformed record must
+    # neither be rendered nor get clobbered by the next submission.
+    checks = page.evaluate('''async () => {
+      const {dailyResult, dailyAt} = await import('./daily.js');
+      if (!dailyResult) return 'no Daily claim store';
+      const {day, target} = dailyAt(Date.parse('2027-01-01'));
+      const submit = hex => dailyResult(day, target.hex, hex);
+      const results = await Promise.all([submit('#123456'), submit('#ABCDEF')]);
+      const stored = await dailyResult(day, target.hex);
+      if (!results.every(r => r.hex === stored.hex)) return 'two winners';
+      const open = indexedDB.open('painted.daily');
+      await new Promise((resolve,reject) => {
+        open.onsuccess = () => {
+          const tx = open.result.transaction('scores','readwrite');
+          tx.objectStore('scores').put({hex:'not a color',score:120},day);
+          tx.oncomplete = resolve;
+          tx.onabort = reject;
+          open.result.close();
+        };
+        open.onerror = reject;
+      });
+      for (const hex of [undefined, '#000000', undefined]) {
+        try { await submit(hex); return 'accepted corrupt record'; } catch {}
+      }
+      return 'ok';
+    }''')
+    assert checks == 'ok', checks
+    assert page.get_by_role('button', name='Free Play', exact=True).is_visible(), 'missing mode button'
+    check_target_card(page, 'Free Play target color')
+    check_mode_button(page, 'Free Play', 'infinity')
+    page.tap(YELLOW)
+    free = state(page)
+    page.locator('#mode').press('Enter')
+    page.get_by_role('button', name='Daily', exact=True).wait_for()
+    assert page.locator(YELLOW).evaluate('el => document.activeElement === el')
+    assert page.locator('#newColor').is_hidden() and page.locator('#newColor').is_disabled()
+    check_target_card(page, 'Daily target color, 2026-12-21 UTC')
+    check_mode_button(page, 'Daily', 'calendar')
+    check_mix(page, {})
+    target = state(page)['target']
+    assert target['hex'] == '#DF9B8E' and not target.get('name')
+    page.evaluate("WETPAINT.setTarget({rose:1}); document.querySelector('#newColor').click()")
+    assert state(page)['target'] == target
+    if shots:
+        screenshot(page, shots, 'daily')
+    page.tap(BLUE)
+    check_mix(page, {'cobaltblue': 1})
+    # Storage denied mid-mix: no score or recipe reveal and no lost paint.
+    page.evaluate("document.documentElement.setAttribute('data-test-deny-storage','')")
+    page.tap('#submit')
+    page.locator('#dailyError[open]').wait_for()
+    assert page.locator('#judgment').is_hidden()
+    page.locator('#dailyError button').press('Enter')
+    check_mix(page, {'cobaltblue': 1})
+    page.evaluate("document.documentElement.removeAttribute('data-test-deny-storage')")
+    page.tap('#clear')
+    page.tap('#undo')
+    check_mix(page, {'cobaltblue': 1})
+    page.tap('#mode')
+    assert state(page) == free
+    check_target_card(page, 'Free Play target color')
+    assert page.evaluate('WETPAINT.debug.material() !== null')
+    page.tap('#undo')
+    check_mix(page, {})
+    print('Daily: keyboard entry, no reroll, touch clear/undo, Free Play restored')
+    # Selecting a date pins it, even if midnight passes before submission.
+    page.tap('#mode')
+    page.get_by_role('img', name='Daily target color, 2026-12-21 UTC', exact=True).wait_for()
+    page.tap(YELLOW)
+    page.clock.set_fixed_time('2026-12-22T00:00:01Z')
+    check_target_card(page, 'Daily target color, 2026-12-21 UTC')
+    check_mix(page, {'cadyellow': 1})
+    assert state(page)['target'] == target
+
+    # A second tab can claim the new date before the first finishes.
+    today = context.new_page()
+    today.clock.set_fixed_time('2026-12-22T00:00:01Z')
+    today.goto(URL+'?mode=daily')
+    today.wait_for_function('!!window.WETPAINT')
+    today.get_by_role('img', name='Daily target color, 2026-12-22 UTC', exact=True).wait_for()
+    check_target_card(today, 'Daily target color, 2026-12-22 UTC')
+    assert state(today)['target']['hex'] == '#279B69'
+    today.evaluate("for (const [id, n] of WETPAINT.state().target.recipe) for (let i=0;i<n;i++) WETPAINT.squeeze(id)")
+    today.tap('#submit')
+    today.locator('#judgment[open]').wait_for(timeout=120_000)
+    assert today.locator('#score').inner_text() == '100'
+    assert today.locator('#next').inner_text() == 'Free Play'
+    assert today.evaluate("localStorage.getItem('wetpaint.v1')") is None
+    assert today.evaluate('document.activeElement.id') == 'score'
+    today.keyboard.press('Tab')
+    assert today.evaluate('document.activeElement.id') == 'share'
+    check_daily_copy(today)
+    today.close()
+    page.tap('#submit')
+    page.locator('#judgment[open]').wait_for(timeout=120_000)
+    old = state(page)['result']
+    assert old['score'] != 100
+    assert '2026-12-21' in page.locator('#resultDay').inner_text()
+    page.evaluate('''Object.defineProperty(navigator,'clipboard',{
+      value:{writeText(text){window.copied = text;}}
+    })''')
+    page.tap('#share')
+    assert page.evaluate('window.copied') == (
+        f"I painted {old['score']}/100 on 12/21/2026!\nhttps://painted.fungj.net/?mode=daily"
+    )
+    assert page.evaluate("localStorage.getItem('wetpaint.v1')") is None
+    page.locator('#next').press('Enter')
+    assert page.locator(YELLOW).evaluate('el => document.activeElement === el')
+    check_mix(page, {})
+    page.tap('#mode')
+    page.locator('#judgment[open]').wait_for()
+    assert state(page)['result']['score'] == 100
+    assert page.locator('#submit').is_disabled()
+    page.reload()
+    page.locator('#judgment[open]').wait_for()
+    assert state(page)['result']['score'] == 100
+    page.tap('#next')
+    page.clock.set_fixed_time('2026-12-21T12:00:00Z')
+    page.tap('#mode')
+    page.locator('#judgment[open]').wait_for()
+    assert state(page)['result'] == old
+    print('Daily: UTC midnight, stale submission, locked reload, spoiler-free share, score focus')
+    context.close()
+    assert not errors, errors
+
+    # Same instant as the first selection, but already the 22nd locally.
+    other = browser.new_page(timezone_id='Pacific/Kiritimati', viewport={'width': 320, 'height': 568})
+    other.clock.set_fixed_time('2026-12-21T23:59:59Z')
+    other.goto(URL)
+    other.wait_for_function('!!window.WETPAINT')
+    other.click('#mode')
+    other.get_by_role('img', name='Daily target color, 2026-12-21 UTC', exact=True).wait_for()
+    assert state(other)['target'] == target
+    check_target_card(other, 'Daily target color, 2026-12-21 UTC')
+    for width in (320, 361, 375, 390, 449):
+        other.set_viewport_size({'width': width, 'height': 667})
+        check_mode_button(other, 'Daily', 'calendar')
+    other.click('#help')
+    assert other.locator('#resetBest').is_hidden()
+    rules = other.locator('#info').inner_text()
+    assert 'midnight UTC' in rules and 'this browser' in rules and 'device clock' in rules, rules
+    other.close()
+    print('Daily: same target in Kiritimati and Los Angeles; storage denial preserves mix')
 
 
 def main():
@@ -637,6 +964,7 @@ def main():
                 executable_path=os.getenv('CH'), args=['--enable-unsafe-swiftshader'])
             print(f'{platform.system()} {browser.browser_type.name} {browser.version} {URL}')
             try:
+                check_daily(browser, args.shots)
                 run(browser, args.shots, True)
                 run(browser, args.shots, False)
             finally:

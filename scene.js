@@ -411,11 +411,12 @@ export function createScene(canvas,area,onStir,onRelease) {
   canvas.onpointerdown=e=>{
     if(!e.isPrimary) return;
     const p=point(e);
-    if(!p || !paint.canStir()) return;
+    if(!p || paint.revealing) return;
     bladeLean.set(0,0,0);
     bladeTarget.set(0,0,0);
     tool.rotation.set(knifeRoll,0,knifeAngle);
-    drag={...paint.clampBlade(p.x,p.y),wet:paint.touchesPaint(p.x,p.y,projectBlade()),screenX:e.clientX,screenY:e.clientY};
+    drag={...paint.clampBlade(p.x,p.y),wet:paint.canStir() && paint.touchesPaint(p.x,p.y,projectBlade()),
+      screenX:e.clientX,screenY:e.clientY};
     placeBlade(drag.x,drag.y);
     canvas.setPointerCapture(e.pointerId);
   };
@@ -427,6 +428,17 @@ export function createScene(canvas,area,onStir,onRelease) {
     }
     if(!canvas.hasPointerCapture(e.pointerId)) return;
     steerBlade(e);
+    // An empty palette still follows the press without involving the solver.
+    if(!paint.canStir()) {
+      const p=point(e);
+      if(p) {
+        drag.x=p.x;
+        drag.y=p.y;
+        drag.wet=false;
+        placeBlade(p.x,p.y);
+      }
+      return;
+    }
     const samples=e.getCoalescedEvents?.();
     const scale=paint.mesh.scale;
     const shape=projectBlade();
@@ -491,7 +503,7 @@ export function createScene(canvas,area,onStir,onRelease) {
     if(!board) return requestAnimationFrame(frame);
     // Pressing the knife in a corner leans the glass down toward it;
     // lifting the knife lets the palette settle back level.
-    if(drag?.wet) {
+    if(drag) {
       tilt.aim(...knifeAim(drag.x,drag.y));
       released=false;
     } else if(!released) {
@@ -518,8 +530,8 @@ export function createScene(canvas,area,onStir,onRelease) {
       parent.add(tool);
       dirty=true;
     }
-    // Only invalidate the cached glass on a change of contact.
-    const contact=drag?.wet ? 1 : 0;
+    // Glass pressure is independent of whether the blade is moving paint.
+    const contact=drag ? 1 : 0;
     if(press.value!==contact) {
       press.value=contact;
       dirty=true;

@@ -130,8 +130,6 @@ const delta = deOfColors(paintColor(demo.hex), paintColor(mix));
 const score = scoreFor(delta);
 
 colorCard($('targetCard'), demo.hex);
-$('targetLabel').textContent = demo.name;
-$('targetCode').textContent = 'WP 5893';
 const gauge = $('gauge');
 gauge.style.setProperty('--score', score + '%');
 $('score').textContent = score;

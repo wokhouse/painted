@@ -88,3 +88,21 @@ in OKLab. It combines original waterfront and colour words for the chip names.
 Each chip uses two, three or four distinct daubs. The count describes its
 recipe, not the minimum needed for a similar shade. At play time the game
 can vary the weights in whole drops. It displays and scores the resulting mix.
+
+## Daily assignments
+
+`data/daily-1.js` contains 1,000 unnamed mixes derived from the same Kimera
+measurements under CC BY 4.0. `node tools/daily-deck.mjs --check` reproduces
+the file offline. It enumerates two to four distinct dock paints and up to
+eight whole drops, removes equivalent ratios and duplicate display hexes,
+and spaces the colors at least 0.02 apart in OKLab, including from the dock.
+The seeded shuffle (20261221) separates adjacent hue and lightness bands
+and recipe sizes. The stored hex and recipe, not a live search, set the target.
+
+Row one is 2026-12-21 UTC. Each subsequent row is the next UTC date.
+Never regenerate a published edition in place. To extend, freeze a separate
+1,000-row file, include it in the Pages package and append it to `editions`
+in `daily.js` **before** its block starts. The second block starts on
+2029-09-16 UTC. Without an extension, the first edition repeats. If a block
+has already started that way, keep its slot pointing at edition one forever.
+The fixed block size keeps earlier assignments independent of library growth.
